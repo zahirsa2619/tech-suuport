@@ -65,6 +65,7 @@ type Tree struct {
 	Category       string              `json:"category"`
 	Symptom        string              `json:"symptom"`
 	Severity       string              `json:"severity,omitempty"`
+	SupportLevel   string              `json:"support_level,omitempty"`
 	Keywords       []string            `json:"keywords"`
 	Step1Intake    []string            `json:"step1_intake"`
 	StartNode      string              `json:"start_node"`
@@ -277,6 +278,25 @@ func validateTree(t Tree) []string {
 	return errs
 }
 
+// validSupportLevels are the allowed multi-tier support labels. Trees that omit
+// support_level (or use an unrecognised value) are normalised by
+// normalizeSupportLevel so older entries behave gracefully in the UI.
+var validSupportLevels = map[string]bool{
+	"L1-Helpdesk":  true,
+	"L2-SysAdmin":  true,
+	"L3-Architect": true,
+}
+
+// normalizeSupportLevel returns the caller's level if it is a recognised
+// support label, otherwise the default "L1-Helpdesk" so older trees render
+// consistently in filters/badges.
+func normalizeSupportLevel(level string) string {
+	if validSupportLevels[level] {
+		return level
+	}
+	return "L1-Helpdesk"
+}
+
 func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 	dbMu.RLock()
 	defer dbMu.RUnlock()
@@ -285,8 +305,33 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "databank.json not found", http.StatusInternalServerError)
 		return
 	}
+	var trees []Tree
+	if json.Unmarshal(data, &trees) != nil {
+		// not JSON-structured for normalisation: serve verbatim
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+		return
+	}
+	changed := false
+	for i := range trees {
+		if trees[i].SupportLevel == "" || !validSupportLevels[trees[i].SupportLevel] {
+			trees[i].SupportLevel = normalizeSupportLevel(trees[i].SupportLevel)
+			changed = true
+		}
+	}
+	if !changed {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+		return
+	}
+	out, err := json.MarshalIndent(trees, "", "  ")
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(data)
+	_, _ = w.Write(out)
 }
 
 // backUpFile copies the current contents of path into backupDir with a
@@ -1088,6 +1133,222 @@ func handleOllamaMatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"available": true, "model": model, "method": "embed", "matches": out})
 }
 
+// buildGeneratedTree returns a structurally valid CompTIA Tech+ 6-step
+// decision tree for an arbitrary symptom/category. It is used as the reliable
+// deterministic fallback of the Dynamic AI Playbook Generator and fully
+// satisfies validateTree (reachable DONE terminal, intake + diagnosis +
+// remediation + verification + documentation).
+func buildGeneratedTree(symptom, category, severity, level string) Tree {
+	sl := normalizeSupportLevel(level)
+	cat := strings.TrimSpace(category)
+	if cat == "" {
+		cat = strings.TrimSpace(symptom)
+	}
+	if cat == "" {
+		cat = "General"
+	}
+	sym := strings.TrimSpace(symptom)
+	if sym == "" {
+		sym = "Unexpected IT issue"
+	}
+	id, _ := nextGeneratedID()
+	t := Tree{
+		ID:           id,
+		Category:     cat,
+		Symptom:      sym,
+		Severity:     severity,
+		SupportLevel: sl,
+		Keywords:     []string{strings.ToLower(sym)},
+		Step1Intake: []string{
+			"Ask the user exactly what they were doing when the problem began.",
+			"Confirm affected systems, users and time frame.",
+			"Check recent changes (installs, patches, config edits, reboots).",
+		},
+		StartNode: "start",
+		Commands: []string{
+			"echo 'Gather current state and validate baseline'",
+		},
+		ExpectedOutput: "Diagnostic output confirming the current system state.",
+		Tags:           []string{"ai-generated", strings.ToLower(sl), strings.ToLower(cat)},
+		Nodes: map[string]TreeNode{
+			"start": {
+				Step:        "Step 1: Intake",
+				Prompt:      "Is the issue still reproducible right now?",
+				Instruction: "Reproduce the problem once while logged in as the affected user.",
+				Yes:         "diag1",
+				No:          "diag2",
+			},
+			"diag1": {
+				Step:           "Step 2 & 3: Theory & Test",
+				Prompt:         "Run the primary diagnostic — does the output match the expected baseline?",
+				Instruction:    "Collect output from the first command and compare to expected_output.",
+				Yes:            "fix1",
+				No:             "diag2",
+				Commands:       []string{"echo 'Run primary diagnostic and capture output'"},
+				ExpectedOutput: "Baseline or error output that distinguishes the fault.",
+			},
+			"diag2": {
+				Step:           "Step 2 & 3: Theory & Test",
+				Action:         "A second diagnostic is needed to isolate the cause (or the issue is not currently reproducible).",
+				Next:           "fix1",
+				Commands:       []string{"echo 'Run secondary diagnostic to isolate the cause'"},
+				ExpectedOutput: "Output that confirms or rules out the suspected cause.",
+			},
+			"fix1": {
+				Step:           "Step 4: Plan & Implement",
+				Action:         "Apply the targeted remediation for the confirmed cause and re-test.",
+				Next:           "verify",
+				Commands:       []string{"echo 'Apply remediation and restart affected service/device'"},
+				ExpectedOutput: "The remediation command completed without error.",
+			},
+			"verify": {
+				Step:           "Step 5: Verify & Prevent",
+				Action:         "Verify the fix resolved the symptom, then add a prevention step to avoid recurrence.",
+				Next:           "done",
+				Commands:       []string{"echo 'Verify resolution and document prevention steps'"},
+				ExpectedOutput: "The symptom no longer reproduces; prevention step recorded.",
+			},
+			"done": {
+				Step:     "Step 6: Document Findings",
+				Action:   "Ticket resolved. Document the cause, fix and outcome, then close the ticket.",
+				IsEnd:    true,
+				Commands: []string{"echo 'Log resolution and close the case'"},
+			},
+		},
+	}
+	return t
+}
+
+// genCounter mints unique generated tree ids.
+var genCounter int64
+
+func nextGeneratedID() (string, error) {
+	data, err := os.ReadFile(databankFile)
+	used := map[string]bool{}
+	if err == nil {
+		var trees []Tree
+		if json.Unmarshal(data, &trees) == nil {
+			for _, t := range trees {
+				used[t.ID] = true
+			}
+		}
+	}
+	for {
+		genCounter++
+		id := fmt.Sprintf("GEN-%d", time.Now().UnixNano()+genCounter)
+		if !used[id] {
+			return id, nil
+		}
+	}
+}
+
+// normalizeGeneratedTree coerces an LLM-provided tree into a canonical shape so
+// it can be validated, returning the tree and any structural errors.
+func normalizeGeneratedTree(symptom, category, severity, level string, srcTree Tree) (Tree, []string) {
+	srcTree.SupportLevel = normalizeSupportLevel(level)
+	if srcTree.StartNode == "" {
+		srcTree.StartNode = "start"
+	}
+	if srcTree.Category == "" {
+		srcTree.Category = category
+	}
+	if srcTree.Symptom == "" {
+		srcTree.Symptom = symptom
+	}
+	if srcTree.Commands == nil {
+		srcTree.Commands = []string{}
+	}
+	return srcTree, validateTree(srcTree)
+}
+
+// handleGenerateTree is the Dynamic AI Playbook Generator. It accepts a raw
+// symptom (optionally category/severity/level), asks the local Ollama model to
+// produce a validated CompTIA 6-step decision tree, and returns it. When Ollama
+// is offline or its output cannot be validated, it returns a deterministic,
+// fully-validated template tree so the UI always receives a usable playbook.
+func handleGenerateTree(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Symptom  string `json:"symptom"`
+		Category string `json:"category"`
+		Severity string `json:"severity"`
+		Level    string `json:"level"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+		return
+	}
+	symptom := strings.TrimSpace(body.Symptom)
+	if symptom == "" || len(symptom) > 300 {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "symptom is required (max 300 chars)"})
+		return
+	}
+	level := normalizeSupportLevel(body.Level)
+
+	ok, models := ollamaReachable()
+	if ok && len(models) > 0 {
+		model := models[0]
+		client := &http.Client{Timeout: 30 * time.Second}
+		prompt := "You are an IT helpdesk playbook generator. Return ONLY valid JSON (no markdown) for a single object representing a CompTIA Tech+ six-step decision tree for the symptom below.\n" +
+			"Schema (field names in double quotes): {\"id\":\"GEN-xxx\" (unique string), \"category\":\"<category>\", \"symptom\":\"<symptom>\", \"severity\":\"low|medium|high\", \"support_level\":\"" + level + "\", \"keywords\":[string], \"step1_intake\":[string,string,string], \"start_node\":\"start\", \"commands\":[string], \"expected_output\":string, \"tags\":[string], \"nodes\":{ each node key is a string; each node is an object with exactly one of \"prompt\" or \"action\". A \"prompt\" question must have an \"instruction\" and either a \"yes\" and \"no\" (strings naming node keys) or a \"choices\" array (>=2) of {label,next}. An \"action\" must have \"next\" (string) unless it is the terminal, which must have \"action\" and \"is_end\":true and NO \"next\". All referenced node keys must exist. The terminal must be a Step 6 end. Include Step 1 intake, Step 2&3 diagnostic questions with copy-paste CLI \"commands\" and \"expected_output\", Step 4 remediation, Step 5 verify+prevent, and a Step 6 completed/escalation end node. Use node keys like \"start\",\"diag1\",\"diag2\",\"fix1\",\"verify\",\"done\". \"symptom\":\"" + symptom + "\" (category: " + strings.TrimSpace(body.Category) + ")"
+		reqBody, _ := json.Marshal(map[string]interface{}{
+			"model":  model,
+			"prompt": prompt,
+			"stream": false,
+			"format": "json",
+		})
+		req, _ := http.NewRequest(http.MethodPost, ollamaBase+"/api/generate", strings.NewReader(string(reqBody)))
+		req.Header.Set("Content-Type", "application/json")
+		if res, err := client.Do(req); err == nil {
+			var served bool
+			func() {
+				defer res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					return
+				}
+				var gen struct {
+					Response string `json:"response"`
+				}
+				if err := json.NewDecoder(io.LimitReader(res.Body, 1<<24)).Decode(&gen); err != nil {
+					return
+				}
+				var t Tree
+				if json.Unmarshal([]byte(gen.Response), &t) != nil {
+					return
+				}
+				t, errs := normalizeGeneratedTree(symptom, body.Category, body.Severity, level, t)
+				if len(errs) > 0 {
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]interface{}{
+					"ok": true, "mode": "ollama", "model": model,
+					"available": true, "tree": t,
+				})
+				served = true
+			}()
+			if served {
+				return
+			}
+		}
+	}
+
+	// Deterministic validated fallback (also used when Ollama is offline).
+	t := buildGeneratedTree(symptom, body.Category, body.Severity, level)
+	if errs := validateTree(t); len(errs) > 0 {
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": strings.Join(errs, "; ")})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok": true, "mode": "template", "model": "",
+		"available": ok,
+		"note":      "Ollama offline or generation failed; used validated local template.",
+		"tree":      t,
+	})
+}
+
 func round2(x float64) float64 {
 	return float64(int(x*1000+0.5)) / 1000
 }
@@ -1431,6 +1692,8 @@ let auditLog = [];
 let navStack = []; // node key history for step-back (undo)
 let activeCategory = 'All';
 let activeSeverity = 'All';
+let activeSupportLevel = 'All';
+let generatedTree = null;
 let operatorName = localStorage.getItem('operator') || '';
 let knownOperators = JSON.parse(localStorage.getItem('knownOperators') || '[]');
 let editorState = null; // { index, tree, isNew }
@@ -1571,6 +1834,17 @@ function severityBadge(sev) {
   return '<span class="badge badge-sev ' + cls + '">' + esc(sev || 'Normal') + '</span>';
 }
 
+// Turn an optional support_level into a stable badge next to category. Supports
+// the three tiers L1-Helpdesk, L2-SysAdmin, L3-Architect (default L1-Helpdesk).
+function supportLevelBadge(level) {
+  const lv = (level || 'L1-Helpdesk');
+  const short = lv.indexOf('L3') === 0 ? 'L3' : (lv.indexOf('L2') === 0 ? 'L2' : 'L1');
+  const color = short === 'L1' ? '#0284c7' : (short === 'L2' ? '#7c3aed' : '#ea580c');
+  return '<span class="badge sup-badge" style="color:' + color + ';border-color:' + color + '">' + esc(lv) + '</span>';
+}
+
+const SUPPORT_LEVELS = ['L1-Helpdesk', 'L2-SysAdmin', 'L3-Architect'];
+
 function copyCmd(cmd) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(cmd).then(() => toast('Command copied.')).catch(() => fallbackCopy(cmd));
@@ -1607,6 +1881,7 @@ function renderHome(filter) {
   let pool = databank;
   if (activeCategory !== 'All') pool = pool.filter(t => t.category === activeCategory);
   if (activeSeverity !== 'All') pool = pool.filter(t => (t.severity||'').toUpperCase().indexOf(activeSeverity) === 0);
+  if (activeSupportLevel !== 'All') pool = pool.filter(t => (t.support_level || 'L1-Helpdesk') === activeSupportLevel);
 
   // relevance scoring
   let scored = pool.map(t => {
@@ -1641,13 +1916,18 @@ function renderHome(filter) {
           '<button class="sev-btn' + (activeSeverity === 'P1' ? ' active' : '') + '" onclick="activeSeverity=\'P1\';renderHome(\'\')">&#128308; P1 — Critical</button>' +
           '<button class="sev-btn' + (activeSeverity === 'P2' ? ' active' : '') + '" onclick="activeSeverity=\'P2\';renderHome(\'\')">&#128992; P2 — High</button>' +
           '<button class="sev-btn' + (activeSeverity === 'P3' ? ' active' : '') + '" onclick="activeSeverity=\'P3\';renderHome(\'\')">&#128309; P3/P4 — Routine</button>' +
+          '</div>' +
+          '<h3 class="rail-sep" style="margin-top:0.85rem">Tier (Support Level)</h3>' +
+          '<div class="rail-sev">' +
+          '<button class="sev-btn' + (activeSupportLevel === 'All' ? ' active' : '') + '" onclick="activeSupportLevel=\'All\';renderHome(\'\')">All tiers</button>' +
+          SUPPORT_LEVELS.map(lv => '<button class="sev-btn' + (activeSupportLevel === lv ? ' active' : '') + '" onclick="activeSupportLevel=\'' + lv + '\';renderHome(\'\')">' + (lv.indexOf('L1') === 0 ? '&#128682;' : (lv.indexOf('L2') === 0 ? '&#128736;' : '&#128264;')) + ' ' + lv + '</button>').join('') +
           '</div></div>';
 
   // center grid
   let center = '<div class="center-grid">';
   filtered.forEach(t => {
     center += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
-              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span></div>' +
+              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + '</div>' +
               '<h3 class="sym">' + esc(t.symptom) + '</h3>' +
               '<div class="kw">' + esc(((t.keywords||[]).slice(0,3).join(' · '))) + '</div>' +
               '<div class="tc-footer">' +
@@ -1656,7 +1936,13 @@ function renderHome(filter) {
               '</div></div>';
   });
   center += '</div>';
-  if (!filtered.length) center = '<div class="card tree-item" style="grid-column:1/-1"><div class="muted">No matching trees.</div></div>';
+  if (!filtered.length) center =
+    '<div class="card tree-item" style="grid-column:1/-1">' +
+    '<div class="muted">No matching trees. Generate a new playbook with the <b>Dynamic AI Playbook Generator</b> below.</div>' +
+    '<div style="margin-top:0.7rem;display:flex;flex-wrap:wrap;gap:0.5rem">' +
+    '<input type="text" id="gen-backfill" style="flex:1;min-width:200px" placeholder="Symptom / issue to generate a playbook for…" value="' + esc(filter) + '">' +
+    '<button class="btn-next btn-small" style="margin:0" onclick="openGenerator(document.getElementById(\'gen-backfill\').value)">&#10024; Generate Dynamic AI Playbook</button>' +
+    '</div></div>';
 
   // right rail widgets
   const right = '<div class="right-rail">' + rightWidgetsHtml() + '</div>';
@@ -1774,6 +2060,7 @@ function wsShell(auditHtml) {
     '</div>' +
     '<div class="side-card"><h3>Problem Context</h3>' +
     severityBadge(currentTree ? currentTree.severity : '') +
+    supportLevelBadge(currentTree ? currentTree.support_level : '') +
     '<div style="margin-top:0.5rem">' +
     (currentTree ? '<div class="cats"><span class="badge">' + esc(currentTree.category) + '</span><span class="badge" style="font-family:monospace">' + esc(currentTree.id) + '</span></div>' : '') +
     (currentTree ? '<div class="sym" style="margin-top:0.4rem;font-size:0.9rem">' + esc(currentTree.symptom) + '</div>' : '') +
@@ -2148,6 +2435,7 @@ async function renderAnalytics() {
                   '<p class="muted">Paste a raw description, error message, or user quote. Ollama ranks the best-matching decision tree (keyword fallback when offline).</p>' +
                   '<textarea id="match-input" rows="3" placeholder="e.g. user says: every morning my PC is slow after logon, event log shows a lot of DCOM errors"></textarea>' +
                   '<button class="btn-next" onclick="runMatcher()">Match to a Tree &#8594;</button>' +
+                  '<div style="margin-top:0.6rem"><button class="btn-small btn-next" style="margin:0" onclick="openGenerator(document.getElementById(\'match-input\').value)">&#10024; Generate Dynamic AI Playbook instead</button></div>' +
                   '<div id="match-results"></div></div>';
 
   app.innerHTML = stats + matcher + cat + rec +
@@ -2172,6 +2460,106 @@ async function runMatcher() {
   if (!d.matches || !d.matches.length) { out.innerHTML = note + '<div class="card muted">No strong matches. Try more specific symptoms (e.g. "no boot", "wifi drops", "account locked out").</div>'; return; }
   out.innerHTML = note + '<button class="btn-small btn-next" onclick=startTree("' + d.matches[0].tree_id + '")>Start best match: ' + esc(d.matches[0].tree_id) + '</button>' +
     d.matches.map(m => '<div class="match-item"><span><b>' + esc(m.tree_id) + '</b> — ' + esc(m.symptom) + '</span><span class="muted">' + (m.score) + '</span><button class="btn-small btn-reset" onclick=\'startTree("' + m.tree_id + '")\'>Open</button></div>').join('');
+}
+
+/* ---------------- DYNAMIC AI PLAYBOOK GENERATOR ---------------- */
+
+// openGenerator renders the generate form and result area inside #app. If a
+// seed (symptom text) is provided it pre-fills the symptom field.
+function openGenerator(seed) {
+  currentTree = null;
+  const s = (seed || '').trim();
+  const severityOpts = ['low','medium','high'].map(sv =>
+    '<option value="' + sv + '">' + sv.charAt(0).toUpperCase() + sv.slice(1) + '</option>').join('');
+  const levelOpts = SUPPORT_LEVELS.map(lv =>
+    '<option value="' + lv + '"' + (lv === 'L1-Helpdesk' ? ' selected' : '') + '>' + lv + '</option>').join('');
+  document.getElementById('app').innerHTML =
+    '<div class="card">' +
+    '<div class="step-label">&#10024; Dynamic AI Playbook Generator</div>' +
+    '<p class="muted">Describe the issue and the tool builds a validated CompTIA 6-step decision tree using local Ollama (deterministic template fallback when offline).</p>' +
+    '<div class="row">' +
+    '<div style="flex:1.6"><label>Symptom / issue</label><textarea id="gen-sym" rows="2" placeholder="e.g. server is not responding to ping after a reboot">' + esc(s) + '</textarea></div>' +
+    '<div><label>Category</label><input type="text" id="gen-cat" placeholder="e.g. Networking"></div>' +
+    '</div>' +
+    '<div class="row">' +
+    '<div><label>Severity</label><select id="gen-sev">' + severityOpts + '</select></div>' +
+    '<div><label>Support tier</label><select id="gen-level">' + levelOpts + '</select></div>' +
+    '<div style="align-self:flex-end"><button class="btn-next" onclick="generatePlaybook()">Generate Playbook &#8594;</button></div>' +
+    '</div>' +
+    '<div id="gen-result" style="margin-top:1rem"></div>' +
+    '<button class="btn-reset btn-small" onclick="showTab(\'triage\')">Back to Triage</button>' +
+    '</div>';
+}
+
+// generatePlaybook POSTs to /api/ai/generate-tree and renders the resulting
+// tree with an option to preview it as an SOP or save it to the library.
+async function generatePlaybook() {
+  const symEl = document.getElementById('gen-sym');
+  const out = document.getElementById('gen-result');
+  const symptom = (symEl ? symEl.value : '').trim();
+  if (!symptom) { toast('Enter a symptom to generate from.', true); return; }
+  const category = (document.getElementById('gen-cat') || {}).value || '';
+  const severity = (document.getElementById('gen-sev') || {}).value || 'low';
+  const level = (document.getElementById('gen-level') || {}).value || 'L1-Helpdesk';
+  out.innerHTML = '<div class="muted">Generating via ' + (level) + ' tier… (may take a few seconds)</div>';
+  let d;
+  try {
+    const r = await fetch('/api/ai/generate-tree', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symptom: symptom, category: category, severity: severity, level: level })
+    });
+    d = await r.json();
+  } catch (e) { out.innerHTML = '<div class="bad">Generator unavailable.</div>'; return; }
+  if (!d.ok || !d.tree) { out.innerHTML = '<div class="bad">' + esc(d.error || 'Generation failed.') + '</div>'; return; }
+  const t = d.tree;
+  generatedTree = t;
+  const modeNote = d.mode === 'ollama'
+    ? ('<div class="muted">Generated with Ollama · model: ' + esc(d.model || '') + ' · tier: ' + esc(level) + '</div>')
+    : '<div class="muted">' + esc(d.note || 'Generated from validated local template.') + ' · tier: ' + esc(level) + '</div>';
+  out.innerHTML =
+    '<div class="card edit-preview col-3-stage">' +
+    '<div class="cats">' + severityBadge(severity === 'high' ? 'P1' : (severity === 'medium' ? 'P2' : 'P3')) +
+      supportLevelBadge(level) + '<span class="badge">' + esc(t.category || category) + '</span></div>' +
+    '<h3 class="sym">' + esc(t.symptom) + '</h3>' +
+    '<div class="kw">' + esc(((t.keywords||[]).slice(0,3).join(' · '))) + '</div>' +
+    modeNote +
+    '<div class="row edit-actions" style="margin-top:0.8rem">' +
+    '<button class="btn-next" onclick="saveGeneratedTree()">&#128190; Save to Permanent Library</button>' +
+    '<button class="btn-small btn-reset" onclick="renderSop(\'' + esc(t.id) + '\')">Preview as SOP / Print</button>' +
+    '<button class="btn-small btn-reset" onclick="startTree(\'' + esc(t.id) + '\')">Walk Through (Live)</button>' +
+    '</div>' +
+    '<div class="muted" style="margin-top:0.5rem;font-size:0.78rem;font-family:monospace">' + esc(t.id) + ' · ' + Object.keys(t.nodes||{}).length + ' nodes</div>' +
+    '</div>';
+  // Make the in-memory databank aware so SOP preview / live walk resolve the id.
+  const idx = databank.findIndex(x => x.id === t.id);
+  if (idx >= 0) databank[idx] = t; else databank = databank.concat([t]);
+}
+
+// saveGeneratedTree persists the in-memory generated tree to databank.json via
+// the admin-gated databank endpoint, replacing any same-id entry.
+function persistTreeToLibrary() {
+  const target = databank;
+  return fetch('/api/databank', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Admin-PIN': adminPINValue || '' },
+    body: JSON.stringify(target)
+  });
+}
+
+function saveGeneratedTree() {
+  ensureAdmin(async () => {
+    const res = await persistTreeToLibrary();
+    const resp = await res.json();
+    if (!res.ok) {
+      const errs = (resp.errors && resp.errors.length) ? resp.errors.join('; ') : (resp.error || JSON.stringify(resp));
+      toast('Save rejected: ' + errs, true);
+      return;
+    }
+    databank = resp.trees || databank;
+    toast('Saved ' + (generatedTree ? generatedTree.id : 'playbook') + ' to permanent library (' + resp.count + ' trees).');
+    renderHome('');
+  });
 }
 
 /* ---------------- ADMIN PIN GATE (TREE EDITOR) ---------------- */
@@ -2604,7 +2992,7 @@ function renderEditorList() {
   databank.forEach(t => {
     document.getElementById('app').insertAdjacentHTML('beforeend',
       '<div class="card tree-item" onclick="openEditor(\'' + t.id + '\')">' +
-      '<span class="badge">' + esc(t.category) + ' (' + esc(t.id) + ')</span>' +
+      '<span class="badge">' + esc(t.category) + ' (' + esc(t.id) + ')</span>' + supportLevelBadge(t.support_level) +
       '<h3 style="margin:0.25rem 0 0 0;">' + esc(t.symptom) + '</h3>' +
       '<div class="muted">start: ' + esc(t.start_node) + ' · ' + Object.keys(t.nodes||{}).length + ' nodes</div>' +
       '</div>');
@@ -2652,6 +3040,9 @@ function renderTreeEditor(t) {
     '<div class="row">' +
     '<div><label>Tree ID</label><input type="text" id="e_id" value="' + esc(t.id) + '" oninput="editorUpdates()"></div>' +
     '<div><label>Category</label><input type="text" id="e_cat" value="' + esc(t.category) + '" oninput="editorUpdates()"></div>' +
+    '<div><label>Support tier</label><select id="e_level" onchange="editorUpdates()">' +
+    SUPPORT_LEVELS.map(lv => '<option value="' + lv + '"' + ((t.support_level || 'L1-Helpdesk') === lv ? ' selected' : '') + '>' + lv + '</option>').join('') +
+    '</select></div>' +
     '</div>' +
     '<label>Symptom</label><input type="text" id="e_sym" value="' + esc(t.symptom) + '" oninput="editorUpdates()">' +
     '<label>Keywords (comma-separated)</label><input type="text" id="e_kw" value="' + esc((t.keywords||[]).join(', ')) + '" oninput="editorUpdates()">' +
@@ -2679,11 +3070,13 @@ function editorUpdates() {
   const kwVal = document.getElementById('e_kw');
   const startVal = document.getElementById('e_start');
   const intakeVal = document.getElementById('e_intake');
+  const levelVal = document.getElementById('e_level');
   if (t && catVal) t.category = catVal.value;
   if (t && symVal) t.symptom = symVal.value;
   if (t && kwVal) t.keywords = kwVal.value.split(',').map(x => x.trim()).filter(Boolean);
   if (t && startVal) t.start_node = startVal.value;
   if (t && intakeVal) t.step1_intake = intakeVal.value.split('\n').map(x => x.trim()).filter(Boolean);
+  if (t && levelVal) t.support_level = levelVal.value;
   if (t && idVal) t.id = idVal.value.trim() || t.id;
 }
 
@@ -2877,11 +3270,12 @@ function sopHeader(t, showButtons) {
   }
   html += '<span class="spacer"></span><span class="sop-tag">' + esc(t.id) + '</span>' +
           '<span class="sop-tag">' + esc(t.category) + '</span>' +
+          '<span class="sop-tag">Tier: ' + esc(t.support_level || 'L1-Helpdesk') + '</span>' +
           '<span class="sop-tag">Severity: ' + esc(t.severity || 'N/A') + '</span>' +
           '</div>';
   html += '<div style="margin-bottom:1rem">' +
           '<h2 style="margin:0.2rem 0;font-size:1.5rem">' + esc(t.symptom) + '</h2>' +
-          '<div class="muted">Tree ID: ' + esc(t.id) + ' &middot; Category: ' + esc(t.category) + ' &middot; Severity: ' + severityBadge(t.severity) + '</div>' +
+          '<div class="muted">Tree ID: ' + esc(t.id) + ' &middot; Category: ' + esc(t.category) + ' &middot; Severity: ' + severityBadge(t.severity) + ' ' + supportLevelBadge(t.support_level) + '</div>' +
           '</div>';
   html += '<div class="sop-method-banner"><div class="m-title">CompTIA Tech+ 6-Step Guided Diagnostic Method</div>' +
           '<ul>' +
@@ -3014,6 +3408,7 @@ func main() {
 
 	http.HandleFunc("/api/ollama/status", handleOllamaStatus)
 	http.HandleFunc("/api/ollama/match", handleOllamaMatch)
+	http.HandleFunc("/api/ai/generate-tree", handleGenerateTree)
 
 	http.HandleFunc("/api/tickets/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/api/tickets/")
