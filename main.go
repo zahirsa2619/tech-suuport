@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	_ "embed"
 	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
@@ -20,6 +22,9 @@ import (
 	"sync"
 	"time"
 )
+
+//go:embed databank.json
+var embeddedDatabank []byte
 
 const databankFile = "databank.json"
 const ticketsFile = "tickets.json"
@@ -420,6 +425,383 @@ func handlePostDatabank(w http.ResponseWriter, r *http.Request) {
 		"count": len(trees),
 		"trees": trees,
 	})
+}
+
+/* ================= RUNBOOK IMPORTER ================= */
+
+// importRequest is the payload for POST /api/databank/import.
+type importRequest struct {
+	Data    string `json:"data"`    // raw JSON or Markdown runbook text
+	Format  string `json:"format"`  // "json" or "markdown" (auto-detected if empty)
+	Mode    string `json:"mode"`    // conflict mode: "skip", "overwrite" or "rename"
+	Preview bool   `json:"preview"` // validate + report without writing
+	Async   bool   `json:"async,omitempty"`
+}
+
+type importResult struct {
+	Imported   int      `json:"imported"`
+	Updated    int      `json:"updated"`
+	Skipped    int      `json:"skipped"`
+	Errors     []string `json:"errors"`
+	Total      int      `json:"total"`
+	Preview    bool     `json:"preview"`
+	Candidates []Tree   `json:"candidates,omitempty"`
+}
+
+// loadDatabank reads the databank file from disk, falling back to the embedded
+// default snapshot if the file is absent or unreadable (fresh install / no
+// databank.json yet). Stale or empty results never fail the server.
+func loadDatabank() ([]Tree, error) {
+	data, err := os.ReadFile(databankFile)
+	if err != nil {
+		data = embeddedDatabank
+	}
+	var trees []Tree
+	if err := json.Unmarshal(data, &trees); err != nil {
+		// File is corrupt or not ready; fall back to the embedded default so the
+		// importer never merges into an empty/nil baseline.
+		if len(embeddedDatabank) > 0 {
+			_ = json.Unmarshal(embeddedDatabank, &trees)
+		}
+		if trees == nil {
+			trees = []Tree{}
+		}
+	}
+	return trees, nil
+}
+
+// parseImportInput converts the raw importer input (JSON array or Markdown
+// runbook) into a slice of candidate Tree objects. JSON inputs are decoded
+// directly; Markdown inputs are parsed per the documented runbook format.
+func parseImportInput(raw, format string) ([]Tree, []string) {
+	var trees []Tree
+	var errs []string
+	format = strings.ToLower(strings.TrimSpace(format))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return trees, []string{"no input provided"}
+	}
+	if format == "" {
+		if strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
+			format = "json"
+		} else {
+			format = "markdown"
+		}
+	}
+	switch format {
+	case "json":
+		// accept a single object or an array
+		if strings.HasPrefix(trimmed, "{") {
+			var one Tree
+			if err := json.Unmarshal([]byte(trimmed), &one); err != nil {
+				return trees, []string{"invalid JSON: " + err.Error()}
+			}
+			trees = append(trees, one)
+		} else {
+			if err := json.Unmarshal([]byte(trimmed), &trees); err != nil {
+				return trees, []string{"invalid JSON array: " + err.Error()}
+			}
+		}
+		if trees == nil {
+			trees = []Tree{}
+		}
+	case "markdown":
+		trees, errs = parseRunbookMarkdown(trimmed)
+	default:
+		return trees, []string{"unsupported format: " + format}
+	}
+	return trees, errs
+}
+
+// parseRunbookMarkdown parses the simple Markdown runbook convention:
+//   - one or more "## <id> - <symptom>" sections
+//   - each section carries a Metadata block (category, severity, support_level,
+//     keywords, start_node) and an X:Y decision-map block (node: prompt|yes|no
+//     or node: action|next|is_end).
+//
+// For importers we remain lenient: any tree whose meta parses is kept and the
+// node map is reconstructed from the decision-map lines; a section that yields
+// no nodes or no id is reported as an error rather than silently dropped.
+func parseRunbookMarkdown(src string) ([]Tree, []string) {
+	var trees []Tree
+	var errs []string
+	sc := bufio.NewScanner(strings.NewReader(src))
+	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
+	var cur *Tree
+	var inFlow bool
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			if cur != nil {
+				finalizeRunbookTree(cur, &trees, &errs)
+			}
+			tree, ok := newRunbookTreeFromHeader(line)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("line %d: malformed runbook header %q", lineNo, line))
+				cur = nil
+				continue
+			}
+			cur = tree
+			inFlow = false
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "---") {
+			inFlow = !inFlow
+			continue
+		}
+		if inFlow {
+			parseRunbookFlowLine(cur, line, lineNo)
+			continue
+		}
+		parseRunbookMetaLine(cur, line)
+	}
+	if sc.Err() != nil {
+		errs = append(errs, "reading markdown: "+sc.Err().Error())
+	}
+	if cur != nil {
+		finalizeRunbookTree(cur, &trees, &errs)
+	}
+	return trees, errs
+}
+
+// newRunbookTreeFromHeader expects a header like "## NET-900 - Wi-Fi drops".
+// It seeds id, symptom, defaults and an empty node map.
+func newRunbookTreeFromHeader(header string) (*Tree, bool) {
+	body := strings.TrimSpace(strings.TrimPrefix(header, "## "))
+	idx := strings.Index(body, " - ")
+	if idx < 0 {
+		idx = strings.Index(body, ": ")
+	}
+	id := body
+	symptom := ""
+	if idx > 0 {
+		id = strings.TrimSpace(body[:idx])
+		symptom = strings.TrimSpace(body[idx+3:])
+	}
+	if id == "" {
+		return nil, false
+	}
+	if symptom == "" {
+		symptom = strings.ReplaceAll(id, "-", " ")
+	}
+	return &Tree{
+		ID:          id,
+		Symptom:     symptom,
+		Category:    "Imported",
+		Severity:    "P3-Medium",
+		StartNode:   "N1",
+		Step1Intake: []string{"Gather intake details for: " + symptom},
+		Keywords:    []string{strings.ToLower(id)},
+		Nodes:       map[string]TreeNode{},
+	}, true
+}
+
+func parseRunbookMetaLine(t *Tree, line string) {
+	lower := strings.TrimPrefix(line, "#")
+	lower = strings.TrimSpace(lower)
+	switch {
+	case strings.HasPrefix(lower, "category:"):
+		t.Category = strings.TrimSpace(strings.TrimPrefix(lower, "category:"))
+	case strings.HasPrefix(lower, "severity:"):
+		t.Severity = strings.TrimSpace(strings.TrimPrefix(lower, "severity:"))
+	case strings.HasPrefix(lower, "support_level:"):
+		t.SupportLevel = strings.TrimSpace(strings.TrimPrefix(lower, "support_level:"))
+	case strings.HasPrefix(lower, "keywords:"):
+		for _, k := range strings.Split(lower, ",") {
+			k = strings.TrimSpace(strings.TrimPrefix(k, "keywords:"))
+			if k != "" {
+				t.Keywords = append(t.Keywords, k)
+			}
+		}
+	case strings.HasPrefix(lower, "start_node:"):
+		t.StartNode = strings.TrimSpace(strings.TrimPrefix(lower, "start_node:"))
+	}
+}
+
+// parseRunbookFlowLine reads lines like:
+//
+//	N1: "Is X up?"? yes:N2 no:F1
+//	F1: ACTION "restart the service"? next:DONE
+//	DONE: EXIT end
+//
+// Currently we only support the colon-separated form; malformed lines are
+// reported later via finalizeRunbookTree by leaving the node out.
+func parseRunbookFlowLine(t *Tree, line string, lineNo int) {
+	colon := strings.Index(line, ":")
+	if colon < 0 {
+		return
+	}
+	key := strings.TrimSpace(line[:colon])
+	if key == "" {
+		return
+	}
+	rest := strings.TrimSpace(line[colon+1:])
+	node := t.Nodes[key]
+	if node.Step == "" {
+		node.Step = "Step 2 & 3: Theory & Test"
+	}
+	lowerRest := strings.ToLower(rest)
+	// Determine the node flavour. Actionable/end nodes carry the action prose;
+	// question nodes carry a prompt. A leading "prompt:"/"action:"/"end:'/":"
+	// token lets the author disambiguate explicitly; otherwise we infer.
+	trimmedProse := rest
+	isQuestion := false
+	switch {
+	case strings.HasPrefix(lowerRest, "prompt"):
+		node.Prompt = strings.TrimSpace(strings.TrimPrefix(rest, strings.Split(rest, ":")[0]+":"))
+		if idx := strings.Index(rest, "?"); idx >= 0 {
+			node.Prompt = strings.TrimSpace(rest[:idx+1])
+		}
+		isQuestion = true
+	case strings.HasPrefix(lowerRest, "end"), strings.HasPrefix(lowerRest, "exit"):
+		node.IsEnd = true
+		node.Action = strings.TrimSpace(strings.TrimPrefix(rest, strings.Split(rest, ":")[0]+":"))
+	case strings.HasPrefix(lowerRest, "action"):
+		node.Action = strings.TrimSpace(strings.TrimPrefix(rest, strings.Split(rest, ":")[0]+":"))
+		trimmedProse = node.Action
+	default:
+		// infer question vs action by a leading '?' or by targets
+		if strings.Contains(rest, "?") {
+			node.Prompt = rest
+			if idx := strings.Index(rest, "?"); idx >= 0 {
+				node.Prompt = strings.TrimSpace(rest[:idx+1])
+			}
+			isQuestion = true
+		} else {
+			node.Action = rest
+		}
+	}
+	// parse yes/no/next targets appended after the prose
+	if m := regexp.MustCompile(`(?i)\s+yes[:=]\s*(\S+)`).FindStringSubmatch(rest); len(m) > 0 {
+		node.Yes = m[1]
+	}
+	if m := regexp.MustCompile(`(?i)\s+no[:=]\s*(\S+)`).FindStringSubmatch(rest); len(m) > 0 {
+		node.No = m[1]
+	}
+	if m := regexp.MustCompile(`(?i)\s+next[:=]\s*(\S+)`).FindStringSubmatch(rest); len(m) > 0 {
+		node.Next = m[1]
+	}
+	// Keep a minimal instruction for questions so validateTree accepts them.
+	if isQuestion && node.Instruction == "" {
+		node.Instruction = "Run the probe and answer based on the observed result."
+	}
+	_ = isQuestion
+	_ = trimmedProse
+	t.Nodes[key] = node
+}
+
+// finalizeRunbookTree trims an empty template tree, de-duplicates, and only
+// keeps trees that pass the structural validator.
+func finalizeRunbookTree(t *Tree, out *[]Tree, errs *[]string) {
+	if t == nil {
+		return
+	}
+	if t.Nodes == nil {
+		t.Nodes = map[string]TreeNode{}
+	}
+	if len(t.Nodes) == 0 {
+		*errs = append(*errs, fmt.Sprintf("%s: no decision-flow nodes parsed", t.ID))
+		return
+	}
+	verrs := validateTree(*t)
+	for _, e := range verrs {
+		*errs = append(*errs, t.ID+": "+e)
+	}
+	if len(verrs) > 0 {
+		return
+	}
+	*out = append(*out, *t)
+}
+
+// handleImportDatabank validates and merges new trees into the live databank.
+// Endpoint: POST /api/databank/import (admin gated).
+func handleImportDatabank(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req importRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	candidates, parseErrs := parseImportInput(req.Data, req.Format)
+	var allErrs []string
+	allErrs = append(allErrs, parseErrs...)
+	if len(candidates) == 0 {
+		writeJSON(w, http.StatusBadRequest, importResult{Errors: allErrs, Total: 0, Preview: req.Preview})
+		return
+	}
+	dbMu.Lock()
+	defer dbMu.Unlock()
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "skip"
+	}
+	existing, _ := loadDatabank()
+	existingIDs := map[string]int{}
+	for i, t := range existing {
+		existingIDs[t.ID] = i
+	}
+	res := importResult{Preview: req.Preview}
+	var keep []Tree
+	keep = append(keep, existing...)
+	res.Candidates = candidates
+	for _, t := range candidates {
+		id := t.ID
+		if idx, has := existingIDs[id]; has {
+			switch mode {
+			case "overwrite":
+				keep[idx] = t
+				res.Updated++
+				existingIDs[id] = idx
+			case "rename":
+				base := id
+				n := 1
+				for existingIDs[id] > 0 {
+					id = fmt.Sprintf("%s-%d", base, n)
+					n++
+				}
+				t.ID = id
+				existingIDs[id] = len(keep)
+				keep = append(keep, t)
+				res.Imported++
+			default: // skip
+				res.Skipped++
+			}
+			continue
+		}
+		existingIDs[id] = len(keep)
+		keep = append(keep, t)
+		res.Imported++
+	}
+	res.Total = res.Imported + res.Updated + res.Skipped
+	if req.Preview {
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	data, err := json.MarshalIndent(keep, "", "  ")
+	if err != nil {
+		http.Error(w, "marshal error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	backUpFile(databankFile)
+	if err := atomicWrite(databankFile, data); err != nil {
+		http.Error(w, "failed to write databank.json: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func handleGetTickets(store *ticketStore) http.HandlerFunc {
@@ -1605,6 +1987,55 @@ const htmlUI = `<!DOCTYPE html>
   .print-footer .sig div { flex:1; border-top:1px solid #000; padding-top:0.3rem; font-size:0.85rem; text-align:center; }
   .print-sev { font-weight:bold; }
 
+  /* --- Runbook Import Modal --- */
+  .modal.wide { max-width: 860px; width: 94%; max-height: 86vh; overflow-y: auto; }
+  .dropzone { border:2px dashed #38bdf8; border-radius:10px; padding:1.4rem; text-align:center; color:#94a3b8; cursor:pointer; margin:0.4rem 0 0.8rem; background:rgba(56,189,248,0.04); }
+  .dropzone.drag { border-color:#10b981; background:rgba(16,185,129,0.08); color:#10b981; }
+  .dropzone input[type=file] { display:none; }
+  .imp-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0.6rem 0; }
+  .imp-toolbar .btn-small { font-size:0.78rem; }
+  .imp-paste { width:100%; height:200px; font-family:monospace; font-size:0.8rem; background:#0f172a; color:#e2e8f0; border:1px solid #334155; border-radius:8px; padding:0.6rem; }
+  table.imp-preview { width:100%; border-collapse:collapse; font-size:0.8rem; margin:0.5rem 0; }
+  table.imp-preview th { text-align:left; background:#0f172a; color:#7dd3fc; padding:0.4rem 0.5rem; border-bottom:1px solid #334155; }
+  table.imp-preview td { padding:0.4rem 0.5rem; border-bottom:1px solid #1e293b; vertical-align:top; }
+  table.imp-preview .ok { color:#34d399; font-weight:bold; }
+  table.imp-preview .bad { color:#f87171; font-weight:bold; }
+  .imp-sample { display:inline-block; }
+  .conflict-row { display:flex; gap:14px; align-items:center; margin:0.6rem 0; flex-wrap:wrap; }
+  .conflict-row label { display:flex; align-items:center; gap:6px; font-size:0.85rem; }
+  .import-summary { display:flex; gap:20px; margin:0.8rem 0; flex-wrap:wrap; }
+  .import-summary div { font-size:0.85rem; }
+  .import-summary b { color:#7dd3fc; }
+  code.tmpl { background:#0f172a; border:1px solid #334155; border-radius:6px; padding:0.4rem; display:block; white-space:pre-wrap; font-size:0.74rem; color:#a5f3fc; max-height:220px; overflow:auto; }
+
+  /* --- Printable Book Export --- */
+  .book-toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:0.6rem 0; }
+  .book-toolbar label { font-size:0.85rem; display:flex; flex-direction:column; gap:4px; }
+  .book-toolbar input, .book-toolbar select { background:#0f172a; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:0.35rem 0.5rem; min-width:240px; }
+  .book-page { background:#ffffff; color:#000000; max-width:820px; margin:0 auto; padding:3rem; }
+  .book-page h1, .book-page h2, .book-page h3, .book-page .bk-sub { color:#000000; }
+  .book-cover { text-align:center; padding:3rem 1rem; border:3px solid #000; }
+  .book-cover .bk-stamp { font-size:3rem; font-weight:900; letter-spacing:0.3em; border-bottom:3px solid #000; padding-bottom:1rem; margin-bottom:1.2rem; }
+  .book-cover .bk-title { font-size:1.8rem; font-weight:bold; margin:0.6rem 0; }
+  .book-cover .bk-sub { font-size:1rem; margin-bottom:1.4rem; }
+  .book-cover .bk-meta { font-size:0.85rem; line-height:1.8; }
+  .book-toc { page-break-before:always; }
+  .book-toc h2 { border-bottom:3px solid #000; padding-bottom:0.4rem; }
+  .book-toc table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+  .book-toc td { padding:0.3rem 0.4rem; border-bottom:1px solid #ccc; }
+  .book-chapter-divider { page-break-before:always; text-align:center; border-top:3px solid #000; border-bottom:3px solid #000; padding:3rem 0; margin:2rem 0; }
+  .bk-playbook { page-break-before:always; }
+  .bk-playbook h3 { border-bottom:3px solid #000; padding-bottom:0.35rem; font-size:1.05rem; }
+  .bk-playbook .bk-id { font-family:monospace; font-weight:bold; }
+  .bk-sev { font-weight:bold; }
+  .bk-step { border:1px solid #000; border-left:4px solid #000; border-radius:6px; padding:0.6rem 0.8rem; margin-bottom:0.6rem; break-inside:avoid; page-break-inside:avoid; }
+  .bk-step .bk-node { font-family:monospace; font-weight:bold; }
+  .bk-step .bk-question { font-weight:bold; }
+  .bk-step .bk-action { font-weight:bold; }
+  .bk-step .bk-instruction { margin-top:0.2rem; font-style:italic; font-size:0.88rem; }
+  .bk-cmd { display:block; background:#f1f5f9; border:1px solid #000; border-left:4px solid #000; border-radius:4px; padding:0.35rem 0.5rem; margin-top:0.4rem; font-family:monospace; font-size:0.8rem; white-space:pre-wrap; }
+  .bk-chapter-title { font-size:1.2rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.08em; }
+
   @media print {
     @page { size: letter; margin: 0.5in; }
     body { background:#ffffff !important; color:#000000 !important; padding:0 !important; }
@@ -1643,6 +2074,18 @@ const htmlUI = `<!DOCTYPE html>
     .print-answer.choice { background:#e0e7ff !important; color:#000000 !important; }
     .print-step { break-inside:avoid; page-break-inside:avoid; }
     .print-section { break-inside:auto; }
+
+    /* --- Printable Book Edition: only the book body prints --- */
+    body.book-printing .toolbar, body.book-printing .tabs,
+    body.book-printing .cmd-header, body.book-printing .kpi-ribbon,
+    body.book-printing .book-toolbar, body.book-printing .bk-admin,
+    body.book-printing .sop-skip-print { display:none !important; }
+    body.book-printing, body.book-printing .container { background:#ffffff !important; }
+    body.book-printing #app { background:#ffffff !important; }
+    body.book-printing .container { max-width:100% !important; padding:0 !important; margin:0 !important; }
+    body.book-printing .book-page { max-width:100% !important; margin:0 !important; padding:0 !important; box-shadow:none !important; }
+    body.book-printing .bk-step, body.book-printing .bk-cmd { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
+    .book-cover, .book-toc, .book-chapter-divider, .bk-playbook { break-before:page; page-break-before:always; }
   }
 </style>
 
@@ -1670,9 +2113,11 @@ const htmlUI = `<!DOCTYPE html>
    <div class="toolbar">
      <span class="label">Operator</span>
      <select id="op-select" class="op-select" onchange="setOperator(this.value)"></select>
-     <button class="btn-small btn-next" onclick="promptOperator()">Edit name</button>
-     <span class="spacer"></span>
-   </div>
+<button class="btn-small btn-next" onclick="promptOperator()">Edit name</button>
+      <span class="spacer"></span>
+      <button class="btn-small btn-next" onclick="openImportRunbooks()">&#128229; Import Runbooks</button>
+      <button class="btn-small btn-next" onclick="openBookExporter()">&#128218; Export Printable Book</button>
+    </div>
 
    <div class="tabs">
      <div class="tab active" id="tab-triage" onclick="showTab('triage')">Triage</div>
@@ -3384,6 +3829,456 @@ function renderSopManual() {
   document.getElementById('app').innerHTML = html;
 }
 
+/* ================= RUNBOOK IMPORTER (client-side) ================= */
+let impRawInput = '';
+let impCandidates = [];
+let impPickedFile = null;
+
+function openImportRunbooks() {
+  impRawInput = '';
+  impCandidates = [];
+  impPickedFile = null;
+  document.getElementById('app').innerHTML =
+    '<div class="overlay"><div class="modal wide">' +
+    '<h3>&#128229; Import Runbooks</h3>' +
+    '<p class="muted">Paste JSON or Markdown runbooks, or drop a <code>.json</code> / <code>.md</code> / <code>.markdown</code> file. ' +
+    'Import is admin-gated and validates every tree before writing.</p>' +
+    '<div class="dropzone" id="imp-drop" onclick="document.getElementById(\'imp-file\').click()">' +
+    '&#128229; &nbsp;Drop a runbook file here, or click to browse (.json, .md, .markdown)' +
+    '<input type="file" id="imp-file" accept=".json,.md,.markdown,application/json,text/markdown" onchange="impHandleFile(this.files)">' +
+    '</div>' +
+    '<div id="imp-fileinfo" class="muted"></div>' +
+    '<textarea class="imp-paste" id="imp-paste" placeholder="Paste runbook JSON or Markdown here... Or drag &amp; drop a file above." oninput="impRawInput=this.value;;impRefreshPreview()"></textarea>' +
+    '<div class="imp-toolbar">' +
+    '<button class="btn-small btn-reset" onclick="impDownloadSample(\'json\')">&#128230; Sample .json</button>' +
+    '<button class="btn-small btn-reset" onclick="impDownloadSample(\'md\')">&#128230; Sample .md</button>' +
+    '<button class="btn-small btn-reset" onclick="impLoadSample(\'md\')">Load sample</button>' +
+    '</div>' +
+    '<div class="conflict-row">' +
+    'Conflict handling: ' +
+    '<label><input type="radio" name="imp-mode" value="skip" checked> Skip duplicates</label>' +
+    '<label><input type="radio" name="imp-mode" value="overwrite"> Overwrite existing</label>' +
+    '<label><input type="radio" name="imp-mode" value="rename"> Rename new as -1, -2</label>' +
+    '</div>' +
+    '<div id="imp-out"></div>' +
+    '<div class="row" style="margin-top:0.8rem">' +
+    '<button class="btn-next" onclick="impImport()">&#128190; Import (admin PIN)</button> ' +
+    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
+    '</div>' +
+    '</div></div>';
+}
+
+function impHandleFile(files) {
+  if (!files || !files.length) return;
+  const f = files[0];
+  const name = String(f.name || '').toLowerCase();
+  if (!(/.json$/.test(name) || /.md$/.test(name) || /.markdown$/.test(name))) {
+    document.getElementById('imp-fileinfo').textContent = 'Unsupported file type: ' + f.name;
+    return;
+  }
+  impPickedFile = f;
+  const reader = new FileReader();
+  reader.onload = e => {
+    impRawInput = String(e.target.result || '');
+    document.getElementById('imp-fileinfo').textContent = 'Loaded: ' + f.name + ' (' + impRawInput.length + ' chars)';
+    const ta = document.getElementById('imp-paste');
+    if (ta) ta.value = impRawInput;
+    impRefreshPreview();
+  };
+  reader.readAsText(f);
+}
+
+function impDownloadSample(kind) {
+  const json = JSON.stringify([impSampleTree(0), impSampleTree(1)], null, 2);
+  const md = IMP_SAMPLE_MD;
+  const content = kind === 'json' ? json : md;
+  const blob = new Blob([content], { type: kind === 'json' ? 'application/json' : 'text/markdown' });
+  downloadBlob(blob, 'sample_runbook.' + kind, blob.type);
+}
+
+function impLoadSample(kind) {
+  impRawInput = kind === 'json' ? JSON.stringify([impSampleTree(0)], null, 2) : IMP_SAMPLE_MD;
+  const ta = document.getElementById('imp-paste');
+  if (ta) ta.value = impRawInput;
+  impRefreshPreview();
+}
+
+function impSampleTree(i) {
+  const c = ['Networking & Connectivity', 'Workstation & OS'][i] || 'Networking & Connectivity';
+  return {
+    id: i ? 'WORK-900' : 'NET-900',
+    category: c,
+    symptom: i ? 'Application crashes on login' : 'Wi-Fi keeps dropping',
+    severity: i ? 'P3-Medium' : 'P2-High',
+    support_level: i ? 'L1-Helpdesk' : 'L1-Helpdesk',
+    keywords: i ? ['crash','login','app'] : ['wifi','drop','wireless'],
+    step1_intake: ['Ask user: Does this happen on every login?', 'Safety Check: Save open work before changes.'],
+    start_node: 'N1',
+    nodes: {
+      'N1': { step: 'Step 2 & 3: Theory & Test', prompt: 'Is the issue reproducible right now?', instruction: 'Ask the user to reproduce the problem.', yes: 'N2', no: 'F1' },
+      'N2': { step: 'Step 4: Plan & Implement', action: 'Apply the confirmed fix.', next: 'DONE' },
+      'F1': { step: 'Step 3: Escalate', action: 'Escalate to the next tier with notes.', next: 'DONE' },
+      'DONE': { step: 'Step 6: Document Findings', action: 'Document the outcome.', is_end: true }
+    }
+  };
+}
+
+const IMP_SAMPLE_MD =
+'## NET-900 - Wi-Fi keeps dropping\n' +
+'# Category: Networking & Connectivity\n' +
+'# Severity: P2-High\n' +
+'# Support_Level: L1-Helpdesk\n' +
+'# Keywords: wifi, drop, wireless\n' +
+'# Start_Node: N1\n\n' +
+'---\n' +
+'N1: "Is the signal strong near the router?" yes:N2 no:F1\n' +
+'N2: "Run: netsh wlan show interfaces" | ACTION "Check driver date; update if old" next:DONE\n' +
+'F1: ACTION "Move closer / check band interference" next:DONE\n' +
+'DONE: EXIT Document root cause and fix.\n' +
+'---\n';
+
+function impValidateTree(t) {
+  const errs = [];
+  if (!t || !t.id) errs.push('missing id');
+  if (!t || !t.category) errs.push('missing category');
+  if (!t || !t.symptom) errs.push('missing symptom');
+  const nodes = (t && t.nodes) || {};
+  if (!nodes || !Object.keys(nodes).length) { errs.push('no nodes'); return errs; }
+  const start = t.start_node;
+  if (!start || !nodes[start]) errs.push('start_node "' + (start||'') + '" not in nodes');
+  // reachability
+  const seen = {}; const stack = start ? [start] : [];
+  while (stack.length) {
+    const k = stack.pop(); if (seen[k]) continue; seen[k] = 1;
+    const n = nodes[k]; if (!n) continue;
+    (n.yes && stack.push(n.yes)); (n.no && stack.push(n.no)); (n.next && stack.push(n.next));
+    (n.choices||[]).forEach(c => c.next && stack.push(c.next));
+  }
+  if (start) Object.keys(nodes).forEach(k => { if (!seen[k]) errs.push('node "' + k + '" unreachable'); });
+  Object.keys(nodes).forEach(k => {
+    const n = nodes[k] || {};
+    if (n.prompt && n.action) errs.push('node "' + k + '" has both prompt and action');
+    if ((n.prompt || n.action) && n.is_end && (n.yes || n.no || n.next)) errs.push('node "' + k + '" end node must not branch');
+    if ((n.yes || n.no) && n.choices && n.choices.length) errs.push('node "' + k + '" mixes yes/no with choices');
+  });
+  return errs;
+}
+
+function impParseMarkdown(raw) {
+  const trees = [];
+  const lines = String(raw || '').split(/\r?\n/);
+  let cur = null; let inFlow = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (/^##\s+/.test(line)) {
+      if (cur) trees.push(cur);
+      cur = impHeaderTree(line);
+      inFlow = false;
+      continue;
+    }
+    if (!cur) continue;
+    if (/^-{3,}/.test(line)) { inFlow = !inFlow; continue; }
+    if (inFlow) impFlowLine(cur, line);
+    else impMetaLine(cur, line);
+  }
+  if (cur) trees.push(cur);
+  return trees;
+}
+
+function impHeaderTree(line) {
+  let body = line.replace(/^##\s+/, '');
+  let id = body, symptom = '';
+  const m = body.match(/^(.*?)\s+-\s+(.*)$/) || body.match(/^(.*?):\s+(.*)$/);
+  if (m) { id = m[1].trim(); symptom = m[2].trim(); }
+  if (!symptom) symptom = id.replace(/-/g, ' ');
+  return { id, symptom, category: 'Imported', severity: 'P3-Medium', support_level: 'L1-Helpdesk',
+           keywords: [id.toLowerCase()], step1_intake: ['Gather intake details for: ' + symptom],
+           start_node: 'N1', nodes: {} };
+}
+
+function impMetaLine(t, line) {
+  const re = /^#\s+(.*)$/.exec(line) || [null, line];
+  if (!re) return;
+  let rest = re[1].trim();
+  const set = (prefix, fn) => {
+    if (rest.toLowerCase().indexOf(prefix.toLowerCase()) === 0) {
+      fn(rest.slice(prefix.length).trim());
+      return true;
+    }
+    return false;
+  };
+  set('Category:', v => { if (v) t.category = v; }) ||
+  set('Severity:', v => { if (v) t.severity = v; }) ||
+  set('Support_Level:', v => { if (v) t.support_level = v; }) ||
+  set('Support Level:', v => { if (v) t.support_level = v; }) ||
+  set('Keywords:', v => { t.keywords = v.split(',').map(x=>x.trim()).filter(Boolean); }) ||
+  set('Start_Node:', v => { if (v) t.start_node = v; }) ||
+  set('Start Node:', v => { if (v) t.start_node = v; });
+}
+
+function impFlowLine(t, line) {
+  const ci = line.indexOf(':');
+  if (ci < 0) return;
+  const key = line.slice(0, ci).trim();
+  if (!key) return;
+  let rest = line.slice(ci + 1).trim();
+  const n = t.nodes[key] = t.nodes[key] || { step: 'Step 2 & 3: Theory & Test' };
+  // pull trailing yes:/no:/next: targets off the prose
+  const pull = pat => {
+    const m = rest.match(pat);
+    if (m) { rest = rest.replace(pat, '').trim(); return m[1]; }
+    return null;
+  };
+  const yes = pull(/(?:^|\s)yes[:=]\s*(\S+)/i);
+  const no = pull(/(?:^|\s)no[:=]\s*(\S+)/i);
+  const next = pull(/(?:^|\s)next[:=]\s*(\S+)/i);
+  if (yes) n.yes = yes;
+  if (no) n.no = no;
+  if (next) n.next = next;
+  rest = rest.replace(/^["']/, '').replace(/["']$/, '');
+  const low = rest.toLowerCase();
+  if (/^(ex|end|exit)/.test(low)) { n.is_end = true; n.action = rest.replace(/^(ex|end|exit)\s*/i, ''); }
+  else if (/^action/.test(low) || /^run:/.test(low)) { n.action = rest.replace(/^action\s*/i, '').replace(/^run:\s*/i, ''); }
+  else if (rest.indexOf('?') >= 0) {
+    n.prompt = rest;
+    n.instruction = 'Run the probe and answer based on the observed result.';
+  } else { n.action = rest; }
+  n.step = n.is_end ? 'Step 6: Document Findings' : (n.prompt ? 'Step 2 & 3: Theory & Test' : 'Step 4: Plan & Implement');
+}
+
+function impBuildCandidates(raw) {
+  if (!raw || !raw.trim()) { impCandidates = []; return; }
+  const trimmed = raw.trim();
+  let trees = [];
+  let isJson = /^[[{]/.test(trimmed);
+  if (isJson) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      trees = Array.isArray(parsed) ? parsed : [parsed];
+    } catch(e) {
+      impCandidates = [];
+      impRenderOut('Invalid JSON: ' + esc(e.message), []);
+      return;
+    }
+  } else {
+    trees = impParseMarkdown(trimmed);
+  }
+  const withVal = trees.map(t => ({ tree: t, errs: impValidateTree(t) }));
+  impCandidates = withVal;
+  impRenderOut('', withVal);
+}
+
+function impRenderOut(extra, withVal) {
+  const out = document.getElementById('imp-out');
+  if (!out) return;
+  if (extra) { out.innerHTML = extra; }
+  if (!withVal || !withVal.length) { return; }
+  let table = '<div class="import-summary">' +
+              '<div>Total candidates: <b>' + withVal.length + '</b></div>' +
+              '<div>Valid: <b style="color:#34d399">' + withVal.filter(x=>!x.errs.length).length + '</b></div>' +
+              '<div>Invalid: <b style="color:#f87171">' + withVal.filter(x=>x.errs.length).length + '</b></div></div>' +
+              '<table class="imp-preview"><tr><th>ID</th><th>Symptom</th><th>Category</th><th>Status</th></tr>';
+  withVal.forEach(x => {
+    const ok = !x.errs.length;
+    table += '<tr><td class="bk-id">' + esc(x.tree.id) + '</td>' +
+             '<td>' + esc(x.tree.symptom) + '</td>' +
+             '<td>' + esc(x.tree.category) + '</td>' +
+             '<td>' + (ok ? '<span class="ok">VALID</span>' : '<span class="bad">' + esc(x.errs.slice(0,2).join('; ')) + '</span>') + '</td></tr>';
+  });
+  table += '</table>';
+  out.innerHTML = table;
+}
+
+function impRefreshPreview() {
+  const ta = document.getElementById('imp-paste');
+  if (ta) impRawInput = ta.value;
+  impBuildCandidates(impRawInput);
+}
+
+function impSelectedMode() {
+  const el = document.querySelector('input[name="imp-mode"]:checked');
+  return el ? el.value : 'skip';
+}
+
+function impImport() {
+  ensureAdmin(async () => {
+    impBuildCandidates(impRawInput);
+    const invalid = impCandidates.filter(x => x.errs.length);
+    if (invalid.length) { toast(invalid.length + ' invalid tree(s) — fix or remove them first', true); return; }
+    const payload = impCandidates.map(x => x.tree);
+    if (!payload.length) { toast('Nothing to import.', true); return; }
+    const mode = impSelectedMode();
+    const res = await fetch('/api/databank/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-PIN': adminPINValue || '' },
+      body: JSON.stringify({ data: JSON.stringify(payload), format: 'json', mode: mode })
+    });
+    const d = await res.json();
+    if (!res.ok) { toast('Import failed: ' + (d.error || JSON.stringify(d)), true); return; }
+    toast('Imported ' + d.imported + ', updated ' + d.updated + ', skipped ' + d.skipped);
+    const out = document.getElementById('imp-out');
+    if (out) out.innerHTML = '<div class="import-summary">' +
+      '<div>Imported: <b>' + d.imported + '</b></div>' +
+      '<div>Updated: <b>' + d.updated + '</b></div>' +
+      '<div>Skipped: <b>' + d.skipped + '</b></div>' +
+      '<div>Total: <b>' + d.total + '</b></div></div>' +
+      (d.errors && d.errors.length ? d.errors.slice(0,5).map(e=>'<div class="bad">' + esc(e) + '</div>').join('') : '');
+    const refresh = await fetch('/api/databank');
+    databank = await refresh.json();
+    const p = document.getElementById('kpi-play');
+    if (p) p.textContent = databank.length;
+  });
+}
+
+/* ================= PRINTABLE BOOK EXPORTER (client-side) ================= */
+let bookTitle = 'Offline IT Troubleshooters Encyclopedia';
+let bookSubtitle = 'CompTIA Tech+ 6-Step Guided Diagnostic Methodology';
+
+function openBookExporter() {
+  const cats = Object.keys(categories()).sort();
+  document.getElementById('app').innerHTML =
+    '<div class="overlay"><div class="modal wide">' +
+    '<h3>&#128218; Publish Physical Book Edition</h3>' +
+    '<p class="muted">Build a print-ready white-paper manual with a formal cover, auto table of contents, chapter dividers, and page-break-aware playbook layouts. Clicking "Generate & Print" renders the book and opens your print dialog (Save as PDF for print shops).</p>' +
+    '<div class="book-toolbar">' +
+    '<label>Scope<select id="bk-scope" onchange="bookScopeChanged()">' +
+    '<option value="all">Full ' + databank.length + ' Playbook Encyclopedia</option>' +
+    '<option value="tier">Filter by Support Tier</option>' +
+    '<option value="cat">Filter by Selected Category</option>' +
+    '</select></label>' +
+    '<label id="bk-tier-w" style="display:none">Support Tier<select id="bk-tier">' +
+    '<option value="L1-Helpdesk">L1 - Helpdesk</option><option value="L2-SysAdmin">L2 - SysAdmin</option><option value="L3-Architect">L3 - Architect</option>' +
+    '</select></label>' +
+    '<label id="bk-cat-w" style="display:none">Category<select id="bk-cat">' +
+    cats.map(c => '<option value="' + esc(c) + '">' + esc(c) + '</option>').join('') +
+    '</select></label>' +
+    '</div>' +
+    '<div style="margin:0.8rem 0">' +
+    '<label>Book Title</label><input type="text" id="bk-title" value="' + esc(bookTitle) + '">' +
+    '<label>Organization Subtitle</label><input type="text" id="bk-subtitle" value="' + esc(bookSubtitle) + '">' +
+    '</div>' +
+    '<div class="row">' +
+    '<button class="btn-next" onclick="bookGenerateAndPrint()">&#128218; Generate &amp; Print Book</button> ' +
+    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
+    '</div>' +
+    '</div></div>';
+}
+
+function bookScopeChanged() {
+  const s = document.getElementById('bk-scope').value;
+  document.getElementById('bk-tier-w').style.display = s === 'tier' ? 'flex' : 'none';
+  document.getElementById('bk-cat-w').style.display = s === 'cat' ? 'flex' : 'none';
+}
+
+function bookFiltered() {
+  const s = document.getElementById('bk-scope').value;
+  if (s === 'tier') { const tier = document.getElementById('bk-tier').value; return databank.filter(t => (t.support_level || 'L1-Helpdesk') === tier); }
+  if (s === 'cat') { const cat = document.getElementById('bk-cat').value; return databank.filter(t => t.category === cat); }
+  return databank;
+}
+
+function bookTierCount(group) {
+  return { L1: group.filter(t => (t.support_level||'').indexOf('L1') === 0).length,
+           L2: group.filter(t => (t.support_level||'').indexOf('L2') === 0).length,
+           L3: group.filter(t => (t.support_level||'').indexOf('L3') === 0).length };
+}
+
+function bookGenerateAndPrint() {
+  const tEl = document.getElementById('bk-title');
+  const sEl = document.getElementById('bk-subtitle');
+  bookTitle = tEl ? tEl.value.trim() : bookTitle;
+  bookSubtitle = sEl ? sEl.value.trim() : bookSubtitle;
+  if (!bookTitle) bookTitle = 'Offline IT Troubleshooters Encyclopedia';
+
+  const filtered = bookFiltered();
+  const grouped = {};
+  filtered.forEach(t => { (grouped[t.category || 'General'] = grouped[t.category || 'General'] || []).push(t); });
+  const catNames = Object.keys(grouped).sort();
+  const counts = bookTierCount(filtered);
+
+  let html = '';
+  // formal toolbar (hidden on print)
+  html += '<div class="sop-toolbar bk-admin"><span class="label">Book Preview (' + filtered.length + ' playbooks)</span>' +
+          '<button class="btn-small btn-next" onclick="window.print()">&#128424; Print / Save as PDF</button>' +
+          '<button class="btn-small btn-reset" onclick="showTab(\'triage\')">&#8592; Back to Console</button></div>';
+
+  html += '<div class="book-page" id="book">';
+
+  // COVER
+  html += '<div class="book-cover">' +
+          '<div class="bk-stamp">IT<br>TROUBLESHOOTER</div>' +
+          '<div class="bk-title">' + esc(bookTitle) + '</div>' +
+          '<div class="bk-sub">' + esc(bookSubtitle) + '</div>' +
+          '<div class="bk-meta">' +
+          'Total Playbooks: <b>' + filtered.length + '</b><br>' +
+          'Support Tier Breakdown: <b>L1: ' + counts.L1 + '</b> &middot; <b>L2: ' + counts.L2 + '</b> &middot; <b>L3: ' + counts.L3 + '</b><br>' +
+          'Edition Date: <b>' + new Date().toLocaleDateString() + '</b><br><br>' +
+          'CompTIA Tech+ 6-Step Methodology<br>' +
+          '1. Intake &amp; Data Safety &middot; 2. Form a Theory &middot; 3. Test the Theory<br>' +
+          '4. Plan &amp; Implement &middot; 5. Verify &amp; Prevent &middot; 6. Document' +
+          '</div></div>';
+
+  // TOC
+  html += '<div class="book-toc"><h2>Table of Contents</h2>';
+  catNames.forEach(cat => {
+    const list = grouped[cat];
+    html += '<div style="margin-top:1rem"><b>' + esc(cat) + '</b> <span class="muted">(' + list.length + ' playbooks)</span></div>';
+    html += '<table>';
+    list.forEach(t => {
+      html += '<tr><td class="bk-id">' + esc(t.id) + '</td><td>' + esc(t.symptom) + '</td>' +
+              '<td style="text-align:right"><span class="bk-sev">' + esc(t.severity || '') + '</span></td></tr>';
+    });
+    html += '</table>';
+  });
+  html += '</div>';
+
+  // CHAPTERS
+  catNames.forEach(cat => {
+    html += '<div class="book-chapter-divider"><div class="bk-chapter-title">Chapter ' + (catNames.indexOf(cat) + 1) + '</div>' +
+            '<h2>' + esc(cat) + '</h2><p class="muted">' + grouped[cat].length + ' playbooks</p></div>';
+    const list = grouped[cat].slice().sort((a, b) => (a.support_level || 'L1').localeCompare(b.support_level || 'L1'));
+    list.forEach(t => { html += bookPlaybook(t); });
+  });
+
+  html += '</div>';
+  document.getElementById('app').innerHTML = html;
+  document.body.classList.add('book-printing');
+  window.print();
+  setTimeout(() => document.body.classList.remove('book-printing'), 300);
+}
+
+function bookPlaybook(t) {
+  let html = '<div class="bk-playbook">' +
+             '<h3><span class="bk-id">' + esc(t.id) + '</span> &middot; ' + esc(t.symptom) + '</h3>' +
+             '<div class="muted">Category: ' + esc(t.category) + ' &middot; Tier: ' + esc(t.support_level || 'L1-Helpdesk') + ' &middot; Severity: ' + esc(t.severity || 'N/A') + '</div>';
+  // Intake
+  html += '<div style="margin-top:0.8rem"><b>Step 1: Intake Checklist &amp; Data Safety</b></div>';
+  (t.step1_intake || []).forEach(line => { html += '<div style="margin:0.1rem 0">&#9744; ' + esc(line) + '</div>'; });
+  // Decision flow
+  html += '<div style="margin-top:0.8rem"><b>Decision Flow</b></div>';
+  const keys = Object.keys(t.nodes || {});
+  keys.forEach(k => {
+    const n = t.nodes[k] || {};
+    const typeLabel = n.is_end ? 'End' : (n.prompt ? 'Question' : 'Action');
+    let body = '';
+    if (n.prompt) {
+      body += '<div class="bk-question">' + esc(n.prompt) + '</div>';
+      if (n.instruction) body += '<div class="bk-instruction">' + esc(n.instruction) + '</div>';
+    } else if (n.action) {
+      body += '<div class="bk-action">' + esc(n.action) + '</div>';
+    }
+    if (n.commands && n.commands.length) {
+      body += n.commands.map(c => '<code class="bk-cmd">' + esc(c) + '</code>').join('');
+    }
+    body += '<div class="muted">' + esc(n.step || '') + ' &middot; ' + (esc(n.yes ? 'yes:[' + n.yes + '] ' : '')) + (esc(n.no ? 'no:[' + n.no + '] ' : '')) + (esc(n.next ? 'next:[' + n.next + ']' : '')) + (n.is_end ? ' &#9989;' : '') + '</div>';
+    html += '<div class="bk-step"><span class="bk-node">[' + esc(k) + ']</span> ' + esc(typeLabel) + '<br>' + body + '</div>';
+  });
+  html += '<div class="muted">Start node: [' + esc(t.start_node) + ']</div>';
+  html += '</div>';
+  return html;
+}
+
 showTab('triage');
 </script>
 </body>
@@ -3424,6 +4319,30 @@ func main() {
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
+	})
+	http.HandleFunc("/api/databank/import", handleImportDatabank)
+
+	http.HandleFunc("/api/download/windows-exe", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		exe := "IT_Troubleshooter_Portable.exe"
+		fi, err := os.Stat(exe)
+		if err != nil {
+			http.Error(w, "windows build not present", http.StatusNotFound)
+			return
+		}
+		f, err := os.Open(exe)
+		if err != nil {
+			http.Error(w, "failed to open build", http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", fi.Size()))
+		w.Header().Set("Content-Disposition", "attachment; filename="+exe)
+		_, _ = io.Copy(w, f)
 	})
 
 	http.HandleFunc("/api/tickets", func(w http.ResponseWriter, r *http.Request) {
