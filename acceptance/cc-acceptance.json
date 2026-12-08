@@ -1,0 +1,16 @@
+{
+  "schema": "cc-acceptance/1",
+  "name": "troubleshooting",
+  "timeout": 900,
+  "required_files": [],
+  "checks": [
+    {
+      "id": "baseline-marker",
+      "cmd": "git rev-parse --is-inside-work-tree && test -d acceptance && test -d tests",
+      "kind": "git",
+      "timeout": 60,
+      "required": true,
+      "expect_rc": 0
+    }
+  ]
+}
