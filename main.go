@@ -1489,7 +1489,11 @@ const htmlUI = `<!DOCTYPE html>
   .dash-grid { display:grid; grid-template-columns: 260px 1fr 290px; gap:16px; align-items:start; }
   .rail { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem; position:sticky; top:12px; }
   .rail h3 { margin:0 0 0.7rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
-  .rail-search input { margin:0; }
+  .rail-search { position:relative; }
+  .rail-search .search-wrap { position:relative; display:block; }
+  .rail-search input { margin:0; padding-right:2rem; box-sizing:border-box; }
+  .search-clear { position:absolute; top:50%; right:0.4rem; transform:translateY(-50%); background:#24344d; border:none; color:#cbd5e1; width:1.35rem; height:1.35rem; border-radius:50%; cursor:pointer; font-size:0.7rem; line-height:1; display:inline-flex; align-items:center; justify-content:center; padding:0; }
+  .search-clear:hover { background:#0ea5e9; color:#0c1220; }
   .cat-list { display:flex; flex-direction:column; gap:2px; max-height:56vh; overflow:auto; }
   .cat-item { display:flex; justify-content:space-between; align-items:center; padding:6px 9px; border-radius:6px; cursor:pointer; color:#cbd5e1; font-size:0.88rem; }
   .cat-item:hover { background:#16213a; }
@@ -1693,6 +1697,7 @@ let navStack = []; // node key history for step-back (undo)
 let activeCategory = 'All';
 let activeSeverity = 'All';
 let activeSupportLevel = 'All';
+let homeQuery = '';
 let generatedTree = null;
 let operatorName = localStorage.getItem('operator') || '';
 let knownOperators = JSON.parse(localStorage.getItem('knownOperators') || '[]');
@@ -1875,8 +1880,55 @@ function renderHome(filter) {
   currentTree = null;
   auditLog = [];
   navStack = [];
-  const q = (filter||'').toLowerCase().trim();
+  if (typeof filter === 'string') homeQuery = filter;
+  const q = (homeQuery||'').toLowerCase().trim();
   const cats = categories();
+
+  // left rail: search + categories + severity
+  let rail = '<div class="rail left-rail">' +
+             '<div class="rail-search">' +
+             '<span class="search-wrap">' +
+             '<input type="text" id="tri-search" placeholder="Search symptoms, keywords..." oninput="onHomeSearch(this.value)" value="' + esc(homeQuery) + '" autocomplete="off">' +
+             (q ? '<button type="button" class="search-clear" id="tri-search-clear" onclick="clearHomeSearch()" title="Clear search">&#10005;</button>' : '') +
+             '</span>' +
+             '</div>' +
+             '<h3 style="margin-top:0.85rem">Categories</h3>' +
+             '<div class="cat-list">' +
+             '<div class="cat-item' + (activeCategory === 'All' ? ' active' : '') + '" onclick="activeCategory=\'All\';renderHome(\'\')">All Playbooks<span class="n">' + databank.length + '</span></div>';
+  Object.keys(cats).sort().forEach(c => {
+    rail += '<div class="cat-item' + (activeCategory === c ? ' active' : '') + '" onclick="activeCategory=\'' + esc(c) + '\';renderHome(\'\')">' + esc(c) + '<span class="n">' + cats[c] + '</span></div>';
+  });
+  rail += '</div>' +
+          '<h3 class="rail-sep" style="margin-top:0.85rem">Severity Filter</h3>' +
+          '<div class="rail-sev">' +
+          '<button class="sev-btn' + (activeSeverity === 'All' ? ' active' : '') + '" onclick="activeSeverity=\'All\';renderHome(\'\')">All severities</button>' +
+          '<button class="sev-btn' + (activeSeverity === 'P1' ? ' active' : '') + '" onclick="activeSeverity=\'P1\';renderHome(\'\')">&#128308; P1 — Critical</button>' +
+          '<button class="sev-btn' + (activeSeverity === 'P2' ? ' active' : '') + '" onclick="activeSeverity=\'P2\';renderHome(\'\')">&#128992; P2 — High</button>' +
+          '<button class="sev-btn' + (activeSeverity === 'P3' ? ' active' : '') + '" onclick="activeSeverity=\'P3\';renderHome(\'\')">&#128309; P3/P4 — Routine</button>' +
+          '</div>' +
+          '<h3 class="rail-sep" style="margin-top:0.85rem">Tier (Support Level)</h3>' +
+          '<div class="rail-sev">' +
+          '<button class="sev-btn' + (activeSupportLevel === 'All' ? ' active' : '') + '" onclick="activeSupportLevel=\'All\';renderHome(\'\')">All tiers</button>' +
+          SUPPORT_LEVELS.map(lv => '<button class="sev-btn' + (activeSupportLevel === lv ? ' active' : '') + '" onclick="activeSupportLevel=\'' + lv + '\';renderHome(\'\')">' + (lv.indexOf('L1') === 0 ? '&#128682;' : (lv.indexOf('L2') === 0 ? '&#128736;' : '&#128264;')) + ' ' + lv + '</button>').join('') +
+          '</div></div>';
+
+  // right rail widgets
+  const right = '<div class="right-rail">' + rightWidgetsHtml() + '</div>';
+
+  document.getElementById('app').innerHTML =
+    '<div class="dash-grid">' + rail + '<div class="center-grid" id="center-grid"></div>' + right + '</div>';
+  renderHomeGrid();
+  const si = document.getElementById('tri-search');
+  if (si) si.focus();
+}
+
+// Re-renders only the playbook cards inside the center grid. Called on every
+// keystroke without touching the search input DOM node, so focus and cursor
+// position are preserved for fast / held-keyboard input.
+function renderHomeGrid() {
+  const grid = document.getElementById('center-grid');
+  if (!grid) return;
+  const q = (homeQuery||'').toLowerCase().trim();
 
   let pool = databank;
   if (activeCategory !== 'All') pool = pool.filter(t => t.category === activeCategory);
@@ -1900,56 +1952,45 @@ function renderHome(filter) {
   if (q) scored.sort((a,b) => b.score - a.score);
   const filtered = scored.map(x => x.t);
 
-  // left rail: search + categories + severity
-  let rail = '<div class="rail left-rail">' +
-             '<div class="rail-search"><input type="text" id="tri-search" placeholder="Search symptoms, keywords..." oninput="renderHome(this.value)" value="' + esc(filter) + '" autofocus></div>' +
-             '<h3 style="margin-top:0.85rem">Categories</h3>' +
-             '<div class="cat-list">' +
-             '<div class="cat-item' + (activeCategory === 'All' ? ' active' : '') + '" onclick="activeCategory=\'All\';renderHome(\'\')">All Playbooks<span class="n">' + databank.length + '</span></div>';
-  Object.keys(cats).sort().forEach(c => {
-    rail += '<div class="cat-item' + (activeCategory === c ? ' active' : '') + '" onclick="activeCategory=\'' + esc(c) + '\';renderHome(\'\')">' + esc(c) + '<span class="n">' + cats[c] + '</span></div>';
-  });
-  rail += '</div>' +
-          '<h3 class="rail-sep" style="margin-top:0.85rem">Severity Filter</h3>' +
-          '<div class="rail-sev">' +
-          '<button class="sev-btn' + (activeSeverity === 'All' ? ' active' : '') + '" onclick="activeSeverity=\'All\';renderHome(\'\')">All severities</button>' +
-          '<button class="sev-btn' + (activeSeverity === 'P1' ? ' active' : '') + '" onclick="activeSeverity=\'P1\';renderHome(\'\')">&#128308; P1 — Critical</button>' +
-          '<button class="sev-btn' + (activeSeverity === 'P2' ? ' active' : '') + '" onclick="activeSeverity=\'P2\';renderHome(\'\')">&#128992; P2 — High</button>' +
-          '<button class="sev-btn' + (activeSeverity === 'P3' ? ' active' : '') + '" onclick="activeSeverity=\'P3\';renderHome(\'\')">&#128309; P3/P4 — Routine</button>' +
-          '</div>' +
-          '<h3 class="rail-sep" style="margin-top:0.85rem">Tier (Support Level)</h3>' +
-          '<div class="rail-sev">' +
-          '<button class="sev-btn' + (activeSupportLevel === 'All' ? ' active' : '') + '" onclick="activeSupportLevel=\'All\';renderHome(\'\')">All tiers</button>' +
-          SUPPORT_LEVELS.map(lv => '<button class="sev-btn' + (activeSupportLevel === lv ? ' active' : '') + '" onclick="activeSupportLevel=\'' + lv + '\';renderHome(\'\')">' + (lv.indexOf('L1') === 0 ? '&#128682;' : (lv.indexOf('L2') === 0 ? '&#128736;' : '&#128264;')) + ' ' + lv + '</button>').join('') +
-          '</div></div>';
-
-  // center grid
-  let center = '<div class="center-grid">';
+  let html = '';
   filtered.forEach(t => {
-    center += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
-              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + '</div>' +
-              '<h3 class="sym">' + esc(t.symptom) + '</h3>' +
-              '<div class="kw">' + esc(((t.keywords||[]).slice(0,3).join(' · '))) + '</div>' +
-              '<div class="tc-footer">' +
-              '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
-              '<button class="btn-small btn-reset" onclick="event.stopPropagation();renderSop(\'' + t.id + '\')">SOP / Print</button>' +
-              '</div></div>';
+    html += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
+            '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + '</div>' +
+            '<h3 class="sym">' + esc(t.symptom) + '</h3>' +
+            '<div class="kw">' + esc(((t.keywords||[]).slice(0,3).join(' · '))) + '</div>' +
+            '<div class="tc-footer">' +
+            '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
+            '<button class="btn-small btn-reset" onclick="event.stopPropagation();renderSop(\'' + t.id + '\')">SOP / Print</button>' +
+            '</div></div>';
   });
-  center += '</div>';
-  if (!filtered.length) center =
+  if (!filtered.length) html =
     '<div class="card tree-item" style="grid-column:1/-1">' +
     '<div class="muted">No matching trees. Generate a new playbook with the <b>Dynamic AI Playbook Generator</b> below.</div>' +
     '<div style="margin-top:0.7rem;display:flex;flex-wrap:wrap;gap:0.5rem">' +
-    '<input type="text" id="gen-backfill" style="flex:1;min-width:200px" placeholder="Symptom / issue to generate a playbook for…" value="' + esc(filter) + '">' +
+    '<input type="text" id="gen-backfill" style="flex:1;min-width:200px" placeholder="Symptom / issue to generate a playbook for…" value="' + esc(homeQuery) + '">' +
     '<button class="btn-next btn-small" style="margin:0" onclick="openGenerator(document.getElementById(\'gen-backfill\').value)">&#10024; Generate Dynamic AI Playbook</button>' +
     '</div></div>';
+  grid.innerHTML = html;
+}
 
-  // right rail widgets
-  const right = '<div class="right-rail">' + rightWidgetsHtml() + '</div>';
+// Handler bound to the search input. Updates the query in place and refreshes
+// only the center grid so the input keeps focus and cursor position.
+function onHomeSearch(v) {
+  homeQuery = v;
+  renderHomeGrid();
+  const clearBtn = document.getElementById('tri-search-clear');
+  if (clearBtn) clearBtn.style.display = v ? 'inline-flex' : 'none';
+}
 
-  document.getElementById('app').innerHTML =
-    '<div class="dash-grid">' + rail + center + right + '</div>';
-  document.getElementById('app').querySelectorAll('.kpi-ribbon').forEach(function() {});
+// Clears the search query and refreshes the grid, restoring input focus.
+function clearHomeSearch() {
+  homeQuery = '';
+  const input = document.getElementById('tri-search');
+  if (input) input.value = '';
+  renderHomeGrid();
+  const clearBtn = document.getElementById('tri-search-clear');
+  if (clearBtn) clearBtn.style.display = 'none';
+  if (input) input.focus();
 }
 
 // Returns the set of widgets shown in the triage right-hand rail.
