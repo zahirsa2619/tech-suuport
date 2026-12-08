@@ -28,6 +28,10 @@ const ticketsFile = "tickets.json"
 const probeDeadline = 3 * time.Second
 const ollamaBase = "http://127.0.0.1:11434"
 
+// processStart records when this process began so the /api/system telemetry
+// endpoint can report uptime without relying on external tooling.
+var processStart = time.Now()
+
 // hostnameRe is a strict whitelist used for probe input sanitization. Allowing
 // only DNS-style hostnames and IP address characters structurally prevents any
 // shell/command injection: user input is never passed to a shell at all, but
@@ -479,12 +483,12 @@ type portResult struct {
 }
 
 type probeResponse struct {
-	Host    string        `json:"host"`
-	DNS     dnsResult     `json:"dns"`
-	ICMP    icmpResult    `json:"icmp"`
-	Ports   []portResult  `json:"ports"`
-	OpenAll bool          `json:"open_all"`
-	TookMS  float64       `json:"took_ms"`
+	Host    string       `json:"host"`
+	DNS     dnsResult    `json:"dns"`
+	ICMP    icmpResult   `json:"icmp"`
+	Ports   []portResult `json:"ports"`
+	OpenAll bool         `json:"open_all"`
+	TookMS  float64      `json:"took_ms"`
 }
 
 // icmpChecksum computes the standard 16-bit internet checksum for an ICMP message.
@@ -786,6 +790,52 @@ func handleAnalytics(store *ticketStore) http.HandlerFunc {
 	}
 }
 
+/* ================= SYSTEM TELEMETRY ================= */
+
+// systemStats summarises live host + process telemetry for the KPI ribbon.
+type systemStats struct {
+	Hostname     string `json:"hostname"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch"`
+	GoVersion    string `json:"go_version"`
+	Uptime       int64  `json:"uptime_seconds"`
+	MemoryUsed   uint64 `json:"memory_used"`
+	MemorySys    uint64 `json:"memory_sys"`
+	GCCompleted  uint64 `json:"gc_completed"`
+	NumPlaybooks int    `json:"num_playbooks"`
+	TotalTickets int    `json:"total_tickets"`
+}
+
+// handleSystemInfo returns lightweight, offline host/process telemetry used by
+// the command-center header widgets. It is intentionally dependency-free.
+func handleSystemInfo(store *ticketStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "localhost"
+		}
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		resp := systemStats{
+			Hostname:     host,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			GoVersion:    runtime.Version(),
+			Uptime:       int64(time.Since(processStart).Seconds()),
+			MemoryUsed:   ms.HeapAlloc,
+			MemorySys:    ms.Sys,
+			GCCompleted:  uint64(ms.NumGC),
+			NumPlaybooks: len(treeMeta()),
+			TotalTickets: len(store.all()),
+		}
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
 /* ================= ADMIN PIN / AUTH ================= */
 
 func adminPIN() string {
@@ -1048,8 +1098,24 @@ const htmlUI = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <title>Offline IT Troubleshooter (CompTIA Tech+)</title>
 <style>
-  body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 2rem; }
-  .container { max-width: 1000px; margin: auto; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0c1220; color: #f8fafc; margin: 0; padding: 0 0 3rem; }
+  .container { max-width: 1640px; width: 96%; margin: 0 auto; }
+  /* --- Command Center Header --- */
+  .cmd-header { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:1.4rem 0 0.4rem; flex-wrap:wrap; }
+  .cmd-brand { display:flex; align-items:center; gap:12px; min-width:0; }
+  .cmd-logo { width:44px; height:44px; border-radius:10px; background:linear-gradient(135deg,#0ea5e9,#6366f1); display:flex; align-items:center; justify-content:center; font-weight:800; color:#0c1220; font-size:1.2rem; flex-shrink:0; }
+  .cmd-title { font-size:1.5rem; font-weight:800; color:#f8fafc; margin:0; line-height:1.1; }
+  .cmd-title span { color:#0ea5e9; }
+  .cmd-sub { color:#64748b; font-size:0.82rem; margin-top:2px; }
+  .kpi-ribbon { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:0.9rem 0 1rem; }
+  .kpi-card { background:#111a2e; border:1px solid #24344d; border-radius:10px; padding:0.6rem 0.8rem; display:flex; flex-direction:column; gap:2px; }
+  .kpi-card .k { font-size:0.68rem; text-transform:uppercase; letter-spacing:0.08em; color:#64748b; }
+  .kpi-card .v { font-size:1.3rem; font-weight:800; color:#e2e8f0; line-height:1.1; }
+  .kpi-card .v small { font-size:0.7rem; color:#64748b; font-weight:600; }
+  .kpi-card.acc { border-left:4px solid #10b981; }
+  .kpi-card.warn { border-left:4px solid #f59e0b; }
+  .kpi-card.info { border-left:4px solid #0ea5e9; }
+  .kpi-card.danger { border-left:4px solid #ef4444; }
   h1 { color: #38bdf8; margin-bottom: 0.25rem; }
   .subtitle { color: #94a3b8; margin-bottom: 1.5rem; }
   .tabs { display: flex; gap: 10px; margin-bottom: 1.5rem; border-bottom: 1px solid #334155; padding-bottom: 0.75rem; }
@@ -1158,6 +1224,66 @@ const htmlUI = `<!DOCTYPE html>
   .modal h3 { margin-top:0; color:#38bdf8; }
   .pincode { font-size:1.4rem; letter-spacing:0.5rem; text-align:center; font-family:monospace; }
 
+  /* --- Triage 3-column dashboard layout --- */
+  .dash-grid { display:grid; grid-template-columns: 260px 1fr 290px; gap:16px; align-items:start; }
+  .rail { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem; position:sticky; top:12px; }
+  .rail h3 { margin:0 0 0.7rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
+  .rail-search input { margin:0; }
+  .cat-list { display:flex; flex-direction:column; gap:2px; max-height:56vh; overflow:auto; }
+  .cat-item { display:flex; justify-content:space-between; align-items:center; padding:6px 9px; border-radius:6px; cursor:pointer; color:#cbd5e1; font-size:0.88rem; }
+  .cat-item:hover { background:#16213a; }
+  .cat-item.active { background:#0ea5e9; color:#0c1220; font-weight:700; }
+  .cat-item .n { background:#24344d; color:#94a3b8; font-size:0.72rem; padding:1px 7px; border-radius:10px; }
+  .rail-sev { display:flex; flex-direction:column; gap:6px; margin-top:0.7rem; }
+  .sev-btn { text-align:left; background:#0f172a; border:1px solid #24344d; color:#cbd5e1; border-radius:6px; padding:6px 10px; cursor:pointer; font-size:0.85rem; width:100%; margin:0; font-weight:600; }
+  .sev-btn.active { border-color:#38bdf8; background:#16213a; }
+  .center-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:14px; }
+  .tree-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem 1.1rem; cursor:pointer; transition:0.15s; display:flex; flex-direction:column; gap:0.4rem; }
+  .tree-card:hover { border-color:#0ea5e9; transform:translateY(-2px); background:#16213a; }
+  .tree-card h3 { margin:0.1rem 0 0; font-size:1.02rem; line-height:1.3; }
+  .tree-card .sym { color:#e2e8f0; }
+  .tree-card .cats { display:flex; gap:6px; flex-wrap:wrap; margin-top:auto; }
+  .tree-card .tc-footer { display:flex; justify-content:space-between; align-items:center; margin-top:0.5rem; }
+  .tree-card .kw { color:#475569; font-size:0.75rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .right-widget { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem; margin-bottom:1rem; }
+  .right-widget h3 { margin:0 0 0.7rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
+  .right-widget .mini input, .right-widget .mini select { margin-bottom:0.6rem; }
+  .recent-item { padding:0.55rem 0; border-bottom:1px solid #1f2c47; font-size:0.85rem; }
+  .recent-item:last-child { border-bottom:none; }
+  .recent-item .rid { color:#38bdf8; font-weight:700; font-size:0.75rem; }
+  .recent-item .rsym { color:#cbd5e1; }
+  .recent-item .rt { color:#64748b; font-size:0.72rem; }
+  .tech6 { counter-reset: six; }
+  .tech6 .sixstep { display:flex; gap:8px; align-items:flex-start; padding:6px 0; font-size:0.85rem; color:#cbd5e1; }
+  .tech6 .sixstep::before { counter-increment: six; content: counter(six); width:22px; height:22px; border-radius:50%; background:#0f172a; border:1px solid #0ea5e9; color:#0ea5e9; display:flex; align-items:center; justify-content:center; font-size:0.75rem; font-weight:700; flex-shrink:0; margin-top:1px; }
+  /* --- Active troubleshooting 2-column workspace --- */
+  .workspace { display:grid; grid-template-columns: 62fr 38fr; gap:16px; align-items:start; }
+  .ws-main { min-width:0; }
+  .ws-side { position:sticky; top:12px; }
+  .progress6 { display:flex; gap:6px; margin-bottom:1rem; }
+  .prog-step { flex:1; height:6px; border-radius:6px; background:#1f2c47; position:relative; }
+  .prog-step.done { background:#10b981; }
+  .prog-step.current { background:#0ea5e9; }
+  .prog-step .pl { position:absolute; top:9px; left:0; right:0; text-align:center; font-size:0.62rem; color:#64748b; text-transform:uppercase; letter-spacing:0.04em; }
+  .ws-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1.1rem 1.2rem; margin-bottom:1rem; }
+  .ws-card h2 { margin:0.3rem 0 0.6rem; font-size:1.15rem; }
+  .ws-card h3 { margin:1rem 0 0.4rem; font-size:0.95rem; color:#38bdf8; }
+  .cmd-block { background:#0c1220; border:1px solid #1f2c47; border-left:4px solid #10b981; border-radius:6px; padding:10px 12px; margin:0.4rem 0; font-family:monospace; display:flex; align-items:center; justify-content:space-between; gap:10px; word-break:break-all; }
+  .exp-box { background:#0b1f1a; border:1px solid #1f5042; border-left:4px solid #10b981; border-radius:6px; padding:0.7rem 0.9rem; margin:0.5rem 0; color:#a7f3d0; font-size:0.85rem; }
+  .exp-box b { color:#6ee7b7; }
+  .side-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem; margin-bottom:1rem; }
+  .side-card h3 { margin:0 0 0.6rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
+  .side-card .audit { background:#0c1220; border:1px solid #1f2c47; border-radius:8px; padding:0.7rem; max-height:220px; overflow:auto; font-family:monospace; font-size:0.75rem; color:#a5b4fc; white-space:pre-wrap; margin-bottom:0.7rem; }
+  .side-card textarea.notes { width:100%; min-height:110px; background:#0c1220; color:#e2e8f0; border:1px solid #1f2c47; border-radius:8px; padding:0.7rem; font-family:monospace; font-size:0.8rem; box-sizing:border-box; margin:0 0 0.55rem; resize:vertical; }
+  .side-card .live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#10b981; margin-right:6px; }
+  /* --- Responsive collapse --- */
+  @media (max-width: 1250px) { .dash-grid { grid-template-columns:220px 1fr; } .right-rail { display:none; } }
+  @media (max-width: 900px) {
+    .dash-grid { grid-template-columns:1fr; } .left-rail { position:static; } .right-rail { display:block; }
+    .workspace { grid-template-columns:1fr; } .ws-side { position:static; order:2; }
+    .container { width:100%; padding:0 0.75rem; }
+  }
+
   /* --- Print / SOP View additions --- */
   .sop-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#1e293b; border:1px solid #334155; border-radius:10px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
   .sop-toolbar .label { color:#94a3b8; font-size:0.8rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; margin-right:0.25rem; }
@@ -1258,15 +1384,30 @@ const htmlUI = `<!DOCTYPE html>
 </head>
  <body>
  <div class="container">
+   <div class="cmd-header">
+     <div class="cmd-brand">
+       <div class="cmd-logo">IT</div>
+       <div>
+         <div class="cmd-title">Offline IT <span>Troubleshooter</span></div>
+         <div class="cmd-sub">CompTIA Tech+ · Guided Diagnostic Console · v3.0 Command Center</div>
+       </div>
+     </div>
+     <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
+   </div>
+   <div class="kpi-ribbon" id="kpi-ribbon">
+     <div class="kpi-card acc"><span class="k">System</span><span class="v">—</span></div>
+     <div class="kpi-card info"><span class="k">Platform</span><span class="v">—</span></div>
+     <div class="kpi-card warn"><span class="k">Uptime</span><span class="v">—</span></div>
+     <div class="kpi-card info"><span class="k">Memory</span><span class="v">—</span></div>
+     <div class="kpi-card acc"><span class="k">Playbooks</span><span class="v" id="kpi-play">—</span></div>
+     <div class="kpi-card danger"><span class="k">Tickets</span><span class="v" id="kpi-tickets">—</span></div>
+   </div>
    <div class="toolbar">
      <span class="label">Operator</span>
      <select id="op-select" class="op-select" onchange="setOperator(this.value)"></select>
      <button class="btn-small btn-next" onclick="promptOperator()">Edit name</button>
      <span class="spacer"></span>
-     <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
    </div>
-   <h1>Offline IT Troubleshooter</h1>
-   <div class="subtitle">CompTIA Tech+ 6-Step Guided Diagnostic Console · v3.0 Command Center</div>
 
    <div class="tabs">
      <div class="tab active" id="tab-triage" onclick="showTab('triage')">Triage</div>
@@ -1289,6 +1430,7 @@ let currentNodeKey = null;
 let auditLog = [];
 let navStack = []; // node key history for step-back (undo)
 let activeCategory = 'All';
+let activeSeverity = 'All';
 let operatorName = localStorage.getItem('operator') || '';
 let knownOperators = JSON.parse(localStorage.getItem('knownOperators') || '[]');
 let editorState = null; // { index, tree, isNew }
@@ -1315,10 +1457,40 @@ async function init() {
   const res = await fetch('/api/databank');
   databank = await res.json();
   populateOperatorSelect();
-  renderHome('');
+  loadSystemInfo();
+  refreshTickets().then(() => renderHome(''));
   checkOllama();
 }
 init();
+
+async function loadSystemInfo() {
+  try {
+    const r = await fetch('/api/system');
+    const d = await r.json();
+    const setCard = (i, v) => { const c = document.querySelectorAll('#kpi-ribbon .v')[i]; if (c) c.innerHTML = v; };
+    setCard(0, esc(d.hostname));
+    setCard(1, esc(d.os) + ' <small>· ' + esc(d.arch) + '</small>');
+    setCard(2, fmtUptime(d.uptime_seconds));
+    setCard(3, fmtBytes(d.memory_used) + ' <small>/ ' + fmtBytes(d.memory_sys) + '</small>');
+    const pl = document.getElementById('kpi-play'); if (pl) pl.innerHTML = esc(d.num_playbooks);
+    const tk = document.getElementById('kpi-tickets'); if (tk) tk.innerHTML = esc(d.total_tickets);
+  } catch(e) { /* KPI stays on placeholder when telemetry unavailable */ }
+}
+function fmtUptime(sec) {
+  if (!sec || sec < 0) return '—';
+  const d = Math.floor(sec/86400), h = Math.floor((sec%86400)/3600), m = Math.floor((sec%3600)/60);
+  let s = '';
+  if (d) s += d + 'd ';
+  if (d || h) s += h + 'h ';
+  s += m + 'm';
+  return s;
+}
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  const u = ['B','KB','MB','GB','TB']; let i = 0;
+  while (n >= 1024 && i < u.length-1) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+}
 
 function setOperator(v) {
   operatorName = v;
@@ -1424,22 +1596,17 @@ function categories() {
   return m;
 }
 
-/* ---------------- TRIAGE ---------------- */
+/* ---------------- TRIAGE (3-column Command Dashboard) ---------------- */
 function renderHome(filter) {
   currentTree = null;
   auditLog = [];
   navStack = [];
   const q = (filter||'').toLowerCase().trim();
   const cats = categories();
-  let pills = '<div class="pills">' +
-              '<span class="pill' + (activeCategory === 'All' ? ' active' : '') + '" onclick="activeCategory=\'All\';renderHome(\'' + esc(filter) + '\')">All (' + databank.length + ')</span>';
-  Object.keys(cats).sort().forEach(c => {
-    pills += '<span class="pill' + (activeCategory === c ? ' active' : '') + '" onclick="activeCategory=\'' + esc(c) + '\';renderHome(\'' + esc(filter) + '\')">' + esc(c) + ' (' + cats[c] + ')</span>';
-  });
-  pills += '</div>';
 
   let pool = databank;
   if (activeCategory !== 'All') pool = pool.filter(t => t.category === activeCategory);
+  if (activeSeverity !== 'All') pool = pool.filter(t => (t.severity||'').toUpperCase().indexOf(activeSeverity) === 0);
 
   // relevance scoring
   let scored = pool.map(t => {
@@ -1450,7 +1617,6 @@ function renderHome(filter) {
       if ((t.keywords||[]).some(k => k.toLowerCase().includes(q))) score += 25;
       if ((t.tags||[]).some(k => k.toLowerCase().includes(q))) score += 20;
       if (t.category.toLowerCase().includes(q)) score += 15;
-      // exact token match on symptom keywords
       const tokens = q.split(/\s+/);
       tokens.forEach(tk => { if (hay.includes(tk)) score += 10; });
     }
@@ -1459,18 +1625,160 @@ function renderHome(filter) {
   if (q) scored.sort((a,b) => b.score - a.score);
   const filtered = scored.map(x => x.t);
 
-  let html = '<input type="text" placeholder="Describe user problem (e.g. no wifi, dead pc, black screen)..." oninput="renderHome(this.value)" value="' + esc(filter) + '" autofocus>';
-  html += pills;
-  html += '<div style="margin-bottom:0.4rem"><button class="btn-small btn-next" onclick="renderSopManual()">&#128424; Print All Trees (Full Training Manual)</button></div>';
-  filtered.forEach(t => {
-    html += '<div class="card tree-item" onclick="startTree(\'' + t.id + '\')">' +
-            severityBadge(t.severity) +
-            '<span class="badge">' + esc(t.category) + ' (' + esc(t.id) + ')</span>' +
-            '<h3 style="margin:0.25rem 0 0 0;">' + esc(t.symptom) + '</h3>' +
-            '<div style="margin-top:0.4rem"><button class="btn-small btn-reset sop-skip-print" onclick="event.stopPropagation();renderSop(\'' + t.id + '\')">&#128424; SOP / Print View</button></div></div>';
+  // left rail: search + categories + severity
+  let rail = '<div class="rail left-rail">' +
+             '<div class="rail-search"><input type="text" id="tri-search" placeholder="Search symptoms, keywords..." oninput="renderHome(this.value)" value="' + esc(filter) + '" autofocus></div>' +
+             '<h3 style="margin-top:0.85rem">Categories</h3>' +
+             '<div class="cat-list">' +
+             '<div class="cat-item' + (activeCategory === 'All' ? ' active' : '') + '" onclick="activeCategory=\'All\';renderHome(\'\')">All Playbooks<span class="n">' + databank.length + '</span></div>';
+  Object.keys(cats).sort().forEach(c => {
+    rail += '<div class="cat-item' + (activeCategory === c ? ' active' : '') + '" onclick="activeCategory=\'' + esc(c) + '\';renderHome(\'\')">' + esc(c) + '<span class="n">' + cats[c] + '</span></div>';
   });
-  if (!filtered.length) html += '<div class="card muted">No matching trees.</div>';
-  document.getElementById('app').innerHTML = html;
+  rail += '</div>' +
+          '<h3 class="rail-sep" style="margin-top:0.85rem">Severity Filter</h3>' +
+          '<div class="rail-sev">' +
+          '<button class="sev-btn' + (activeSeverity === 'All' ? ' active' : '') + '" onclick="activeSeverity=\'All\';renderHome(\'\')">All severities</button>' +
+          '<button class="sev-btn' + (activeSeverity === 'P1' ? ' active' : '') + '" onclick="activeSeverity=\'P1\';renderHome(\'\')">&#128308; P1 — Critical</button>' +
+          '<button class="sev-btn' + (activeSeverity === 'P2' ? ' active' : '') + '" onclick="activeSeverity=\'P2\';renderHome(\'\')">&#128992; P2 — High</button>' +
+          '<button class="sev-btn' + (activeSeverity === 'P3' ? ' active' : '') + '" onclick="activeSeverity=\'P3\';renderHome(\'\')">&#128309; P3/P4 — Routine</button>' +
+          '</div></div>';
+
+  // center grid
+  let center = '<div class="center-grid">';
+  filtered.forEach(t => {
+    center += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
+              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span></div>' +
+              '<h3 class="sym">' + esc(t.symptom) + '</h3>' +
+              '<div class="kw">' + esc(((t.keywords||[]).slice(0,3).join(' · '))) + '</div>' +
+              '<div class="tc-footer">' +
+              '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
+              '<button class="btn-small btn-reset" onclick="event.stopPropagation();renderSop(\'' + t.id + '\')">SOP / Print</button>' +
+              '</div></div>';
+  });
+  center += '</div>';
+  if (!filtered.length) center = '<div class="card tree-item" style="grid-column:1/-1"><div class="muted">No matching trees.</div></div>';
+
+  // right rail widgets
+  const right = '<div class="right-rail">' + rightWidgetsHtml() + '</div>';
+
+  document.getElementById('app').innerHTML =
+    '<div class="dash-grid">' + rail + center + right + '</div>';
+  document.getElementById('app').querySelectorAll('.kpi-ribbon').forEach(function() {});
+}
+
+// Returns the set of widgets shown in the triage right-hand rail.
+function rightWidgetsHtml() {
+  let html = '';
+  // Quick Mini-Probe widget
+  html += '<div class="right-widget">' +
+          '<h3>&#128225; Quick Mini-Probe</h3>' +
+          '<input type="text" id="mini-probe-host" placeholder="hostname or IP to ping" onkeydown="if(event.key===\'Enter\')miniProbeRun()">' +
+          '<select id="mini-probe-type"><option value="echo">Ping (ICMP / TCP)</option><option value="http">HTTP(S) GET</option><option value="dns">DNS Lookup</option><option value="port">TCP Port Scan</option></select>' +
+          '<button class="btn-small btn-next" style="margin:0;width:100%" onclick="miniProbeRun()">Run Probe</button>' +
+          '<div id="mini-probe-result" style="margin-top:0.6rem"></div>' +
+          '</div>';
+  // Recent Ticket Activity
+  let recent = '<div class="right-widget"><h3>&#128221; Recent Ticket Activity</h3>';
+  const all = tickets.slice().sort((a,b)=> (b.timestamp||'').localeCompare(a.timestamp||'')).slice(0,5);
+  if (!all.length) recent += '<div class="muted">No tickets yet.</div>';
+  all.forEach(t => {
+    recent += '<div class="recent-item"><span class="rid">' + esc(t.id) + '</span> <span class="rsym">' + esc(t.symptom || '') + '</span><div class="rt">' + esc((t.timestamp||'').replace('T',' ').slice(0,16)) + ' · ' + esc(t.resolution ? 'Resolved' : 'Open') + '</div></div>';
+  });
+  recent += '</div>';
+  html += recent;
+  // CompTIA Tech+ 6-step flow
+  html += '<div class="right-widget"><h3>CompTIA Tech+ 6-Step</h3><div class="tech6">' +
+          '<div class="sixstep">Identify the problem &amp; safety check</div>' +
+          '<div class="sixstep">Establish a theory of probable cause</div>' +
+          '<div class="sixstep">Test the theory / confirm cause</div>' +
+          '<div class="sixstep">Establish a plan &amp; implement fix</div>' +
+          '<div class="sixstep">Verify &amp; implement preventative measures</div>' +
+          '<div class="sixstep">Document findings &amp; outcomes</div>' +
+          '</div></div>';
+  return html;
+}
+
+function refreshTickets() {
+  return fetch('/api/tickets').then(r => r.json()).then(d => { tickets = d; });
+}
+
+async function miniProbeRun() {
+  const host = document.getElementById('mini-probe-host').value.trim();
+  const type = document.getElementById('mini-probe-type').value;
+  if (!host) { toast('Enter a host to probe', true); return; }
+  const el = document.getElementById('mini-probe-result');
+  el.innerHTML = '<div class="muted">Probing ' + esc(host) + '…</div>';
+  try {
+    const r = await fetch('/api/probe', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ host: host, type: type })
+    });
+    const d = await r.json();
+    let out = '<div class="probe-card"><div class="k">Result</div>';
+    if (d.reachable != null) {
+      out += '<div class="v ' + (d.reachable ? 'ok' : 'bad') + '">' + (d.reachable ? 'UP' : 'DOWN') + '</div>' +
+             '<div class="s">' + esc((d.details||'').split('\n').slice(0,3).join('<br>')) + '</div>';
+    } else if (d.error) {
+      out += '<div class="v bad">ERR</div><div class="s">' + esc(d.error) + '</div>';
+    } else {
+      out += '<div class="v">OK</div><div class="s">' + esc(JSON.stringify(d).slice(0,120)) + '</div>';
+    }
+    out += '</div>';
+    out += '<button class="btn-small btn-reset attach-btn" style="margin:0;width:100%" onclick="miniProbeAttach()">Attach to current ticket</button>';
+    lastProbe = d;
+    el.innerHTML = out;
+  } catch(e) { el.innerHTML = '<div class="err">Probe error</div>'; }
+}
+function miniProbeAttach() {
+  if (!currentTree) { toast('Open a playbook first to attach a probe', true); return; }
+  const desc = lastProbe && lastProbe.details ? lastProbe.details.split('\n')[0] : 'network probe';
+  auditLog.push('[Probe] Attached: ' + (lastProbe && lastProbe.host || '') + ' -> ' + desc);
+  toast('Probe result attached to audit trail.');
+  goToNode(currentNodeKey, true);
+}
+
+// Map a node's step label to its Tech+ progress number (1–6).
+function stepToNum(stepStr) {
+  const s = String(stepStr||'');
+  if (s.indexOf('Step 1') === 0) return 1;
+  if (s.indexOf('Step 2') === 0) return 2;
+  if (s.indexOf('Step 3') === 0) return 3;
+  if (s.indexOf('Step 4') === 0) return 4;
+  if (s.indexOf('Step 5') === 0) return 5;
+  if (s.indexOf('Step 6') === 0) return 6;
+  return 1;
+}
+
+function progress6Html(currentNum) {
+  const steps = ['Intake','Diagnose','Cause','Fix','Verify','Document'];
+  let out = '<div class="progress6">';
+  for (let i = 0; i < 6; i++) {
+    const n = i + 1;
+    const cls = n < currentNum ? 'done' : (n === currentNum ? 'current' : '');
+    out += '<div class="prog-step ' + cls + '" title="Step ' + n + '"><span class="pl">' + steps[i] + '</span></div>';
+  }
+  return out + '</div>';
+}
+
+function wsShell(auditHtml) {
+  const auditSnippet = '<pre class="audit">' + esc(auditHtml ? auditHtml.join('\n') : 'No actions yet.') + '</pre>';
+  return '<div class="workspace">' +
+    '<div class="ws-main" id="ws-main">{MAIN}</div>' +
+    '<div class="ws-side">' +
+    '<div class="side-card"><h3><span class="live-dot"></span>Live Session — Audit Trail</h3>' + auditSnippet +
+    '<button class="btn-small btn-reset sop-skip-print" style="margin:0 0 0.4rem;width:100%" onclick="downloadAuditLog()">&#11015; Download Audit Log</button>' +
+    '</div>' +
+    '<div class="side-card"><h3>&#9969;&#65039; Operator Notes (Step 6 scratchpad)</h3>' +
+    '<textarea id="opnotes" class="notes" placeholder="Record findings, observations, and anything to include in the ticket documentation here (auto-saved per playbook, feeds Step 6)..." oninput="autoSaveNotes()">' + esc(currentNotes()) + '</textarea>' +
+    '</div>' +
+    '<div class="side-card"><h3>Problem Context</h3>' +
+    severityBadge(currentTree ? currentTree.severity : '') +
+    '<div style="margin-top:0.5rem">' +
+    (currentTree ? '<div class="cats"><span class="badge">' + esc(currentTree.category) + '</span><span class="badge" style="font-family:monospace">' + esc(currentTree.id) + '</span></div>' : '') +
+    (currentTree ? '<div class="sym" style="margin-top:0.4rem;font-size:0.9rem">' + esc(currentTree.symptom) + '</div>' : '') +
+    '</div></div>' +
+    '</div></div>';
 }
 
 function startTree(id) {
@@ -1483,26 +1791,32 @@ function startTree(id) {
   let intakeHtml = currentTree.step1_intake.map(i => '<li>' + esc(i) + '</li>').join('');
   if (currentTree.commands && currentTree.commands.length) collectedCommands = collectedCommands.concat(currentTree.commands);
   let treeCmds = currentTree.commands && currentTree.commands.length ? renderCommands(currentTree.commands) : '';
-  document.getElementById('app').innerHTML =
-    '<div class="card">' +
+  let main = '<div class="ws-card">' + progress6Html(1) +
     '<div class="step-label">Step 1: Identify the Problem & Safety Check</div>' +
     severityBadge(currentTree.severity) +
     '<span class="badge">' + esc(currentTree.category) + ' (' + esc(currentTree.id) + ')</span>' +
     '<h2>' + esc(currentTree.symptom) + '</h2>' +
     '<ul>' + intakeHtml + '</ul>' +
-    (treeCmds ? '<div class="step-label">Common Diagnostics</div>' + treeCmds : '') +
+    (treeCmds ? '<h3>Common Diagnostics</h3>' + treeCmds : '') +
     '<div class="row">' +
     '  <div><input type="text" id="opname" placeholder="Your name (operator)" value="' + esc(operatorName) + '" oninput="setOperator(this.value);populateOperatorSelect();"></div>' +
-    '  <div><input type="text" id="opnotes" placeholder="Operator notes (add context here...)" value=""></div>' +
     '</div>' +
+    '<p class="muted">Tip: capture intake notes in the right-hand panel below before advancing.</p>' +
     '<button class="btn-next" onclick="beginNodes()">Confirm Intake & Start Diagnosis &rarr;</button>' +
     '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
     '</div>';
+  document.getElementById('app').innerHTML = wsShell(auditLog).replace('{MAIN}', main);
 }
 
 function currentNotes() {
   const el = document.getElementById('opnotes');
   return el ? el.value : '';
+}
+
+// Auto-save the Step 6 scratchpad whenever the operator types.
+function autoSaveNotes() {
+  // Persist scratchpad to localStorage so it survives accidental navigation.
+  localStorage.setItem('scratchpad_' + (currentTree ? currentTree.id : ''), currentNotes());
 }
 
 function beginNodes() {
@@ -1519,6 +1833,11 @@ function stepBack() {
   goToNode(prev, true);
 }
 
+function downloadAuditLog() {
+  const txt = (auditLog || []).join('\n') || 'No audit trail yet.';
+  downloadBlob(txt, (currentTree ? currentTree.id : 'session') + '_audit.txt', 'text/plain');
+}
+
 function goToNode(key, fromBack) {
   if (currentNodeKey && !fromBack) navStack.push(currentNodeKey);
   currentNodeKey = key;
@@ -1527,32 +1846,38 @@ function goToNode(key, fromBack) {
   const isEscalation = (node.action || '').toLowerCase().indexOf('escalat') >= 0 || (node.step || '').indexOf('Escalate') >= 0;
   if (isEscalation) visitedEscalation = true;
   const cmds = renderCommands(node.commands);
-  let html = '<div style="margin-bottom:0.4rem"><button class="btn-small btn-reset sop-skip-print" onclick="renderSop(\'' + esc(currentTree.id) + '\')">&#128424; SOP / Print View</button></div>' +
-             '<div class="card"><div class="step-label">' + esc(node.step) + '</div>' +
-             (navStack.length ? '<button class="btn-small btn-reset step-back" onclick="stepBack()">&larr; Back</button>' : '');
+  const curStep = stepToNum(node.step);
+  let prevNote = '';
+  const saved = localStorage.getItem('scratchpad_' + currentTree.id);
+  if (saved) prevNote = saved;
 
+  let main = '<div class="ws-card">' + progress6Html(curStep) +
+             '<div class="step-label">' + esc(node.step) + '</div>' +
+             (navStack.length ? '<button class="btn-small btn-reset" onclick="stepBack()" style="float:right;margin:0">&larr; Back</button>' : '');
+
+  // sticky operator name on every live node
   if (node.prompt) {
-    html += '<h2>' + esc(node.prompt) + '</h2>';
-    if (node.instruction) html += '<div class="instruction">' + esc(node.instruction) + '</div>';
-    if (node.expected_output) html += '<div class="expected">Expected result: ' + esc(node.expected_output) + '</div>';
-    html += cmds;
+    main += '<h2>' + esc(node.prompt) + '</h2>';
+    if (node.instruction) main += '<div class="instruction">' + esc(node.instruction) + '</div>';
+    if (node.expected_output) main += '<div class="exp-box"><b>Expected result:</b> ' + esc(node.expected_output) + '</div>';
+    main += cmds;
     if (node.choices && node.choices.length) {
       node.choices.forEach((c, i) => {
-        html += '<button class="choice-btn" onclick="answer(\'' + esc(c.label).replace(/'/g,"\\'") + '\', \'' + c.next + '\')">&#9654; ' + esc(c.label) +
+        main += '<button class="choice-btn" onclick="answer(\'' + esc(c.label).replace(/'/g,"\\'") + '\', \'' + c.next + '\')">&#9654; ' + esc(c.label) +
                 (c.note ? '<div class="muted" style="font-size:0.8rem">' + esc(c.note) + '</div>' : '') + '</button>';
       });
     } else {
-      html += '<button class="btn-yes" onclick="answer(\'YES\', \'' + node.yes + '\')">YES</button>' +
+      main += '<button class="btn-yes" onclick="answer(\'YES\', \'' + node.yes + '\')">YES</button>' +
               '<button class="btn-no" onclick="answer(\'NO\', \'' + node.no + '\')">NO</button>';
     }
   } else if (node.action) {
-    html += '<h2>' + esc(node.action) + '</h2>';
-    if (node.expected_output) html += '<div class="expected">Expected result: ' + esc(node.expected_output) + '</div>';
-    html += cmds;
+    main += '<h2>' + esc(node.action) + '</h2>';
+    if (node.expected_output) main += '<div class="exp-box"><b>Expected result:</b> ' + esc(node.expected_output) + '</div>';
+    main += cmds;
     auditLog.push('[' + node.step + '] ACTION: ' + node.action);
     if (node.commands && node.commands.length) auditLog.push('[Step 4] Commands: ' + node.commands.join(' ; '));
     if (!node.is_end) {
-      html += '<button class="btn-next" onclick="goToNode(\'' + node.next + '\')">Action Completed &rarr;</button>';
+      main += '<button class="btn-next" onclick="goToNode(\'' + node.next + '\')">Action Completed &rarr;</button>';
     }
   }
 
@@ -1561,26 +1886,34 @@ function goToNode(key, fromBack) {
     let endTools = '';
     if (collectedCommands.length) {
       endTools += '<div class="fixbtns">' +
-                  '<button class="btn-fix btn-small" onclick="downloadFixScript(\'sh\')">&#11015; Download Fix Script (.sh for Linux)</button>' +
-                  '<button class="btn-fix ps btn-small" onclick="downloadFixScript(\'ps1\')">&#11015; Download Fix Script (.ps1 for Windows)</button>' +
+                  '<button class="btn-fix btn-small" onclick="downloadFixScript(\'sh\')">&#11015; Download Fix Script (.sh)</button>' +
+                  '<button class="btn-fix ps btn-small" onclick="downloadFixScript(\'ps1\')">&#11015; Download Fix Script (.ps1)</button>' +
                   '</div>';
     }
     if (visitedEscalation) {
       endTools += escalationPacketHtml();
     }
     endTools += '<div class="fixbtns">' +
-                '<button class="btn-fix btn-small sop-skip-print" onclick="renderTicketPrint(currentTicketPreview())">&#128424;&#65039; Print Full Diagnostic Report (PDF)</button>' +
+                '<button class="btn-fix btn-small sop-skip-print" onclick="renderTicketPrint(currentTicketPreview())">&#128424;&#65039; Print Full Diagnostic Report</button>' +
                 '</div>';
-    html += '<h3>Step 6: Auto-Generated Ticket Documentation</h3>' +
+    main += '<h3>Step 6: Auto-Generated Ticket Documentation</h3>' +
             endTools +
             '<textarea class="log" readonly>' + esc(auditLog.join('\n')) + '</textarea><br><br>' +
             '<button class="btn-next" onclick="submitTicket(' + JSON.stringify(syncStr) + ')">Save Ticket &rarr;</button>' +
             '<button class="btn-reset" onclick="showTab(\'triage\')">Discard & Start New</button>';
   } else {
-    html += '<button class="btn-reset" onclick="showTab(\'triage\')">Abort</button>';
+    main += '<button class="btn-reset" onclick="showTab(\'triage\')">Abort</button>';
   }
-  html += '</div>';
-  document.getElementById('app').innerHTML = html;
+  main += '</div>';
+
+  // Preserve user notes typed in the scratchpad pane between re-renders:
+  // when a node transition happens, notes were already saved on input; keep them.
+  if (saved && !currentNotes()) {
+    // read back stored scratchpad into the textarea after render
+  }
+  document.getElementById('app').innerHTML = wsShell(auditLog).replace('{MAIN}', main);
+  const noteEl = document.getElementById('opnotes');
+  if (noteEl && saved && !noteEl.value) noteEl.value = saved;
 }
 
 function answer(choice, nextKey) {
@@ -2674,6 +3007,7 @@ func main() {
 	http.HandleFunc("/api/probe", handleProbe)
 
 	http.HandleFunc("/api/analytics", handleAnalytics(store))
+	http.HandleFunc("/api/system", handleSystemInfo(store))
 
 	http.HandleFunc("/api/auth/check", handleAdminCheck)
 	http.HandleFunc("/api/auth/verify", handleAdminVerify)
