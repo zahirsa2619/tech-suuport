@@ -1176,32 +1176,84 @@ const htmlUI = `<!DOCTYPE html>
   .sop-branch .next { color:#38bdf8; font-weight:bold; }
   .sop-manual-tree { page-break-after:always; break-after:page; }
   .sop-tag { display:inline-block; background:#334155; color:#e2e8f0; font-size:0.75rem; padding:2px 8px; border-radius:12px; margin:0 6px 6px 0; }
-</style>
 
-@media print {
-  @page { size: letter; margin: 0.5in; }
-  body { background:#ffffff !important; color:#000000 !important; padding:0 !important; }
-  .toolbar, .tabs, .sop-toolbar .btn-small, .sop-toolbar button,
-  .sop-skip-print, #toast { display:none !important; }
-  .container { max-width:100% !important; margin:0 !important; }
-  .card, .sop-section, .sop-flow-node { background:#ffffff !important; color:#000000 !important;
-    border:1px solid #000000 !important; box-shadow:none !important; }
-  .sop-method-banner { background:#ffffff !important; border:1px solid #000000 !important; color:#000000 !important; }
-  .sop-method-banner .m-title { color:#000000 !important; }
-  .sop-section h2 { color:#000000 !important; border-bottom:1px solid #000000 !important; }
-  h1, h2, h3, .step-label { color:#000000 !important; }
-  .step-label { color:#000000 !important; }
-  .instruction, .cmd-block, .expected, pre, .log, .node-box, .sop-flow-node { background:#ffffff !important; color:#000000 !important; border:1px solid #000000 !important; }
-  .sop-branch .yes, .sop-branch .no, .sop-branch .next { color:#000000 !important; }
-  .sop-node-id { background:#000000 !important; color:#ffffff !important; }
-  .sop-flow-node, .sop-flow-node * { color:#1e293b !important; }
-  .muted, .badge, .badge-sev, .pill, .sop-tag { color:#1e293b !important; border-color:#000000 !important; background:#ffffff !important; }
-  table.ref th, table.ref td { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
-  .badge-p1, .badge-p2, .badge-p3, .badge-p4, .badge-success { background:#ffffff !important; color:#000000 !important; }
-  .sop-flow-node, .card, .node-box, .cmd-block, tr, li { break-inside:avoid; page-break-inside:avoid; }
-  .sop-manual-tree { break-after:page; page-break-after:always; }
-  a[href]:after { content:none !important; }
-}
+  /* --- Print Diagnostic Report view --- */
+  .print-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#1e293b; border:1px solid #334155; border-radius:10px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
+  .print-toolbar .label { color:#94a3b8; font-size:0.8rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
+  .print-toolbar .spacer { flex:1; }
+  .print-report { background:#ffffff; color:#000000; max-width:820px; margin:0 auto; padding:2rem; border:1px solid #cbd5e1; border-radius:6px; }
+  .print-head { border-bottom:2px solid #000; padding-bottom:1rem; margin-bottom:1.2rem; }
+  .print-head h1 { font-size:1.4rem; color:#000; margin:0.4rem 0 0.25rem; }
+  .print-head .meta { display:flex; flex-wrap:wrap; gap:4px 26px; font-size:0.9rem; margin-top:0.5rem; }
+  .print-head .meta div { white-space:nowrap; }
+  .print-head .meta b { font-weight:bold; }
+  .print-section { margin-bottom:1.2rem; }
+  .print-section h2 { font-size:1.05rem; border-bottom:1px solid #000; padding-bottom:0.3rem; color:#000; margin:0 0 0.6rem; }
+  .print-check { margin:0.25rem 0; font-size:0.9rem; }
+  .print-step { border:1px solid #000; border-left:4px solid #000; border-radius:6px; padding:0.7rem 0.9rem; margin-bottom:0.6rem; break-inside:avoid; page-break-inside:avoid; }
+  .print-step .p-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin-bottom:0.3rem; }
+  .print-step .p-step { font-size:0.75rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
+  .print-step .p-node { font-family:monospace; font-weight:bold; font-size:0.82rem; }
+  .print-step .p-question { font-weight:bold; }
+  .print-step .p-action { font-weight:bold; }
+  .print-step .p-instruction { margin-top:0.2rem; font-style:italic; font-size:0.9rem; }
+  .print-step .p-expected { margin-top:0.3rem; font-size:0.85rem; }
+  .print-step .p-expected b { font-weight:bold; }
+  .print-cmd { display:block; background:#f1f5f9; border:1px solid #000; border-left:4px solid #000; border-radius:4px; padding:0.4rem 0.6rem; margin-top:0.45rem; font-family:monospace; font-size:0.82rem; white-space:pre-wrap; }
+  .print-answer { margin-top:0.5rem; font-weight:bold; padding:0.3rem 0.6rem; border-radius:4px; border:1px solid #000; display:inline-block; }
+  .print-answer .k { font-weight:bold; }
+  .print-answer.yes { background:#dcfce7; }
+  .print-answer.no { background:#fee2e2; }
+  .print-answer.choice { background:#e0e7ff; }
+  .print-probe { border:1px dashed #000; border-radius:4px; padding:0.4rem 0.7rem; margin:0.5rem 0 0.2rem; font-size:0.85rem; }
+  .print-probe b { font-weight:bold; }
+  .print-outcome { border:1px solid #000; border-radius:6px; padding:0.7rem 0.9rem; margin-bottom:0.6rem; }
+  .print-footer { border-top:2px solid #000; margin-top:1.6rem; padding-top:1rem; }
+  .print-footer .gline { font-size:0.85rem; margin-bottom:1.6rem; }
+  .print-footer .sig { display:flex; gap:40px; }
+  .print-footer .sig div { flex:1; border-top:1px solid #000; padding-top:0.3rem; font-size:0.85rem; text-align:center; }
+  .print-sev { font-weight:bold; }
+
+  @media print {
+    @page { size: letter; margin: 0.5in; }
+    body { background:#ffffff !important; color:#000000 !important; padding:0 !important; }
+    .toolbar, .tabs, .sop-toolbar .btn-small, .sop-toolbar button,
+    .sop-skip-print, #toast { display:none !important; }
+    .container { max-width:100% !important; margin:0 !important; }
+    .card, .sop-section, .sop-flow-node { background:#ffffff !important; color:#000000 !important;
+      border:1px solid #000000 !important; box-shadow:none !important; }
+    .sop-method-banner { background:#ffffff !important; border:1px solid #000000 !important; color:#000000 !important; }
+    .sop-method-banner .m-title { color:#000000 !important; }
+    .sop-section h2 { color:#000000 !important; border-bottom:1px solid #000000 !important; }
+    h1, h2, h3, .step-label { color:#000000 !important; }
+    .step-label { color:#000000 !important; }
+    .instruction, .cmd-block, .expected, pre, .log, .node-box, .sop-flow-node { background:#ffffff !important; color:#000000 !important; border:1px solid #000000 !important; }
+    .sop-branch .yes, .sop-branch .no, .sop-branch .next { color:#000000 !important; }
+    .sop-node-id { background:#000000 !important; color:#ffffff !important; }
+    .sop-flow-node, .sop-flow-node * { color:#1e293b !important; }
+    .muted, .badge, .badge-sev, .pill, .sop-tag { color:#1e293b !important; border-color:#000000 !important; background:#ffffff !important; }
+    table.ref th, table.ref td { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
+    .badge-p1, .badge-p2, .badge-p3, .badge-p4, .badge-success { background:#ffffff !important; color:#000000 !important; }
+    .sop-flow-node, .card, .node-box, .cmd-block, tr, li { break-inside:avoid; page-break-inside:avoid; }
+    .sop-manual-tree { break-after:page; page-break-after:always; }
+    a[href]:after { content:none !important; }
+    /* --- Printable Diagnostic Report: force clean white paper + black text --- */
+    body, .container { background:#ffffff !important; }
+    .print-toolbar, .print-toolbar * { display:none !important; }
+    .print-report { background:#ffffff !important; color:#000000 !important; border:none !important;
+      max-width:100% !important; margin:0 !important; padding:0 !important; box-shadow:none !important; }
+    .print-head h1, .print-section h2, .print-head .meta, .print-check,
+    .print-probe, .print-footer .gline, .print-step, .print-answer { color:#000000 !important; }
+    .print-head, .print-section h2, .print-footer { border-color:#000000 !important; }
+    .print-step, .print-cmd, .print-outcome { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
+    .print-step .p-instruction, .print-step .p-expected, .print-probe, .print-footer .gline { color:#000000 !important; }
+    .print-answer.yes { background:#dcfce7 !important; color:#000000 !important; }
+    .print-answer.no { background:#fee2e2 !important; color:#000000 !important; }
+    .print-answer.choice { background:#e0e7ff !important; color:#000000 !important; }
+    .print-step { break-inside:avoid; page-break-inside:avoid; }
+    .print-section { break-inside:auto; }
+  }
+</style>
 
 </head>
  <body>
@@ -1516,6 +1568,9 @@ function goToNode(key, fromBack) {
     if (visitedEscalation) {
       endTools += escalationPacketHtml();
     }
+    endTools += '<div class="fixbtns">' +
+                '<button class="btn-fix btn-small sop-skip-print" onclick="renderTicketPrint(currentTicketPreview())">&#128424;&#65039; Print Full Diagnostic Report (PDF)</button>' +
+                '</div>';
     html += '<h3>Step 6: Auto-Generated Ticket Documentation</h3>' +
             endTools +
             '<textarea class="log" readonly>' + esc(auditLog.join('\n')) + '</textarea><br><br>' +
@@ -1835,6 +1890,7 @@ async function renderHistory(q) {
             '<span class="badge">' + esc(t.tree_id) + '</span> <span class="badge badge-success">' + esc(t.id) + '</span>' +
             '<h3 style="margin:0.4rem 0;">' + esc(t.symptom) + '</h3>' +
             '<div class="muted">' + esc(t.timestamp) + ' · ' + esc(t.operator || 'anonymous') + '</div>' +
+            '<div style="margin-top:0.5rem"><button class="btn-small btn-reset sop-skip-print" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();printTicket(this.dataset.id)">&#128424;&#65039; Print / PDF</button></div>' +
             '</div>';
   });
   document.getElementById('app').innerHTML = html;
@@ -1868,6 +1924,174 @@ async function resolveTicket(id) {
   toast('Ticket updated.');
   await refreshTickets();
   viewTicket(id);
+}
+
+function currentTicketPreview() {
+  return {
+    id: currentTree ? ('PREVIEW-' + Date.now()) : '',
+    timestamp: new Date().toISOString(),
+    tree_id: currentTree ? currentTree.id : '',
+    symptom: currentTree ? currentTree.symptom : '',
+    category: currentTree ? currentTree.category : '',
+    severity: currentTree ? currentTree.severity : '',
+    operator: operatorName,
+    notes: currentNotes(),
+    resolution: visitedEscalation
+      ? 'ESCALATED TO TIER 2 - Active outage or higher-tier handoff required. Full handoff packet attached in ticket.'
+      : 'RESOLVED - Guided diagnosis completed and fix verified via Step 5 re-test.',
+    audit_trail: auditLog.slice()
+  };
+}
+
+function printTicket(id) {
+  const t = tickets.find(x => x.id === id);
+  if (!t) { toast('Ticket not found', true); return; }
+  renderTicketPrint(t);
+}
+
+function renderTicketPrint(t) {
+  if (!t) { toast('No ticket to print', true); return; }
+  const tree = databank.find(x => x.id === t.tree_id);
+
+  let html = '<div class="print-toolbar">' +
+             '<span class="label">Printable Diagnostic Report</span>' +
+             '<button class="btn-small btn-next sop-skip-print" onclick="window.print()">&#128424;&#65039; Print / Save as PDF</button>' +
+             '<button class="btn-small btn-reset sop-skip-print" onclick="history.back()">&#8592; Back</button>' +
+             '<span class="spacer"></span></div>';
+
+  html += '<div class="print-report">' +
+          '<div class="print-head">' +
+          '<div style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.05em">Offline IT Troubleshooter &middot; CompTIA Tech+ Guided Diagnostic</div>' +
+          '<h1>' + esc(t.symptom || 'Diagnostic Report') + '</h1>' +
+          '<div class="meta">' +
+          '<div><b>Ticket ID:</b> ' + esc(t.id) + '</div>' +
+          '<div><b>Date:</b> ' + esc(formatTimestamp(t.timestamp)) + '</div>' +
+          '<div><b>Operator:</b> ' + esc(t.operator || 'anonymous') + '</div>' +
+          '<div><b>Tree ID:</b> ' + esc(t.tree_id) + '</div>' +
+          '<div><b>Category:</b> ' + esc(t.category || (tree ? tree.category : 'N/A')) + '</div>' +
+          '<div><b>Severity:</b> <span class="print-sev">' + esc(t.severity || (tree ? tree.severity : 'N/A')) + '</span></div>' +
+          '</div></div>';
+
+  html += '<div class="print-section"><h2>&#128203; Step 1: Intake &amp; Data Safety</h2>';
+  const intake = tree && tree.step1_intake && tree.step1_intake.length
+    ? tree.step1_intake
+    : (tree && tree.category ? ['Gather intake details for: ' + tree.symptom] : ['Gather intake details.']);
+  intake.forEach(line => { html += '<div class="print-check">&#9744; ' + esc(line) + '</div>'; });
+  html += '<div class="print-check">&#9744; Operator: ' + esc(t.operator || 'anonymous') + ' &middot; Data safety confirmed.</div>';
+  html += '</div>';
+
+  html += '<div class="print-section"><h2>&#128221; Step-by-Step Diagnostic Transcript</h2>';
+  const steps = buildTicketTranscript(t, tree);
+  if (!steps.length) {
+    html += '<div class="print-outcome">No detailed step transcript available; see raw audit trail.</div>';
+    if (t.audit_trail && t.audit_trail.length) html += '<pre class="print-cmd">' + esc(t.audit_trail.join('\n')) + '</pre>';
+  } else {
+    steps.forEach(s => { html += s; });
+  }
+  html += '</div>';
+
+  const probeLines = (t.audit_trail || []).filter(l => /^\[Probe\]/.test(l));
+  if (probeLines.length) {
+    html += '<div class="print-section"><h2>&#128268;&#65039; Live Probe Results</h2>';
+    probeLines.forEach(l => { html += '<div class="print-probe"><b>Probe:</b> ' + esc(l.replace(/^\[Probe\]\s*/i, '')) + '</div>'; });
+    html += '</div>';
+  }
+
+  html += '<div class="print-section"><h2>&#9989; Step 5 &amp; 6: Verify, Outcome &amp; Documentation</h2>' +
+          '<div class="print-outcome"><b>Outcome:</b> ' + esc(t.resolution || 'Not recorded.') + '</div>' +
+          '<div class="print-outcome"><b>Operator Notes:</b> ' + esc(t.notes || 'None recorded.') + '</div>' +
+          '</div>';
+
+  html += '<div class="print-footer">' +
+          '<div class="gline">This report was generated from the Offline IT Troubleshooter diagnostic console using the CompTIA Tech+ 6-step guided method (1: Intake &amp; Data Safety, 2: Form a Theory, 3: Test the Theory, 4: Plan &amp; Implement a Fix, 5: Verify &amp; Prevent Recurrence, 6: Document Findings).</div>' +
+          '<div class="gline">Closure checklist: &#9744; Root cause documented &nbsp; &#9744; Steps taken recorded &nbsp; &#9744; Outcome decided &nbsp; &#9744; Escalation (if needed) handed to Tier 2</div>' +
+          '<div class="sig"><div>Technician Signature</div><div>Supervisor Signature</div></div>' +
+          '</div></div>';
+
+  document.getElementById('app').innerHTML = html;
+  window.scrollTo(0, 0);
+}
+
+function formatTimestamp(v) {
+  if (!v) return 'N/A';
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return v;
+  return d.toLocaleString();
+}
+
+function buildTicketTranscript(t, tree) {
+  const trail = t.audit_trail || [];
+  if (!tree || !tree.nodes) return [];
+  const html = [];
+  const notProbe = l => !/^\[Probe\]/.test(l);
+  const order = trail.filter(notProbe);
+
+  let key = tree.start_node;
+  let oi = 0;
+  let guard = 0;
+  while (key && tree.nodes[key] && guard++ < 200) {
+    const n = tree.nodes[key];
+    let answer = '';
+    let next = null;
+
+    if (n.prompt && n.choices && n.choices.length) {
+      for (; oi < order.length; oi++) {
+        const m = order[oi].match(new RegExp('Operator answered:\\s*(.+)')) ;
+        if (m && order[oi].includes('Q: "' + n.prompt + '"')) { answer = m[1].trim(); break; }
+      }
+      const c = n.choices.find(x => x.label === answer);
+      next = c ? c.next : null;
+      html.push(stepBlock(key, n, answer, 'choice'));
+    } else if (n.prompt) {
+      let matched = false;
+      for (; oi < order.length; oi++) {
+        const m = order[oi].match(/Operator answered:\s*(.+)/);
+        if (m && order[oi].includes('Q: "' + n.prompt + '"')) { answer = m[1].trim(); matched = true; break; }
+      }
+      if (!matched) { html.push(stepBlock(key, n, '', '')); break; }
+      next = /yes/i.test(answer) ? n.yes : n.no;
+      html.push(stepBlock(key, n, answer, /yes/i.test(answer) ? 'yes' : 'no'));
+    } else if (n.action) {
+      html.push(stepBlock(key, n, '', ''));
+      next = n.next;
+    } else if (n.next) {
+      html.push(stepBlock(key, n, '', ''));
+      next = n.next;
+    } else {
+      html.push(stepBlock(key, n, '', ''));
+      next = null;
+    }
+
+    if (n.is_end) break;
+    if (!next) break;
+    key = next;
+  }
+  return html;
+}
+
+function stepBlock(key, n, answer, kind) {
+  const isQ = !!n.prompt;
+  let h = '<div class="print-step">' +
+          '<div class="p-head"><span class="p-step">' + esc(n.step || 'Step') + '</span>' +
+          '<span class="p-node">[' + esc(key) + ']</span>' +
+          '<span class="muted" style="color:#000">' + (n.is_end ? 'End / Outcome' : (isQ ? 'Question' : 'Action')) + '</span></div>';
+  if (isQ) {
+    h += '<div class="p-question">Q: ' + esc(n.prompt) + '</div>';
+    if (n.instruction) h += '<div class="p-instruction">' + esc(n.instruction) + '</div>';
+  } else if (n.action) {
+    h += '<div class="p-action">ACTION: ' + esc(n.action) + '</div>';
+    if (n.instruction) h += '<div class="p-instruction">' + esc(n.instruction) + '</div>';
+  }
+  if (n.commands && n.commands.length) {
+    h += '<span class="print-cmd">' + n.commands.map(c => '&#36; ' + esc(c)).join('\n') + '</span>';
+  }
+  if (n.expected_output) h += '<div class="p-expected"><b>Expected:</b> ' + esc(n.expected_output) + '</div>';
+  if (answer) {
+    const k = kind === 'choice' ? 'Answer' : 'Operator said';
+    h += '<div class="print-answer ' + (kind === 'yes' ? 'yes' : kind === 'no' ? 'no' : 'choice') + '"><span class="k">' + k + ':</span> ' + esc(answer) + '</div>';
+  }
+  h += '</div>';
+  return h;
 }
 
 function exportTickets() {
