@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/binary"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -18,6 +23,16 @@ import (
 
 const databankFile = "databank.json"
 const ticketsFile = "tickets.json"
+
+// Probe, analytics, admin and Ollama configuration.
+const probeDeadline = 3 * time.Second
+const ollamaBase = "http://127.0.0.1:11434"
+
+// hostnameRe is a strict whitelist used for probe input sanitization. Allowing
+// only DNS-style hostnames and IP address characters structurally prevents any
+// shell/command injection: user input is never passed to a shell at all, but
+// we still reject metacharacters before using it in network dials.
+var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9._:\-\[\]]+$`)
 
 type Choice struct {
 	Label    string   `json:"label"`
@@ -435,6 +450,598 @@ func handleExportTickets(store *ticketStore) http.HandlerFunc {
 	}
 }
 
+/* ================= LIVE NETWORK / PORT PROBE ================= */
+
+type probeRequest struct {
+	Host  string `json:"host"`
+	Port  int    `json:"port"`
+	Ports []int  `json:"ports"`
+}
+
+type dnsResult struct {
+	Resolved bool     `json:"resolved"`
+	IPs      []string `json:"ips"`
+	Error    string   `json:"error,omitempty"`
+	TookMS   float64  `json:"took_ms"`
+}
+
+type icmpResult struct {
+	Success   bool    `json:"success"`
+	LatencyMS float64 `json:"latency_ms"`
+	Error     string  `json:"error,omitempty"`
+}
+
+type portResult struct {
+	Port      int     `json:"port"`
+	Open      bool    `json:"open"`
+	LatencyMS float64 `json:"latency_ms"`
+	Error     string  `json:"error,omitempty"`
+}
+
+type probeResponse struct {
+	Host    string        `json:"host"`
+	DNS     dnsResult     `json:"dns"`
+	ICMP    icmpResult    `json:"icmp"`
+	Ports   []portResult  `json:"ports"`
+	OpenAll bool          `json:"open_all"`
+	TookMS  float64       `json:"took_ms"`
+}
+
+// icmpChecksum computes the standard 16-bit internet checksum for an ICMP message.
+func icmpChecksum(b []byte) uint16 {
+	var sum uint32
+	for i := 0; i < len(b)-1; i += 2 {
+		sum += uint32(b[i])<<8 | uint32(b[i+1])
+	}
+	if len(b)%2 == 1 {
+		sum += uint32(b[len(b)-1]) << 8
+	}
+	for sum>>16 != 0 {
+		sum = sum&0xFFFF + sum>>16
+	}
+	return ^uint16(sum) & 0xFFFF
+}
+
+// icmpEcho performs a single ICMP echo request against host using raw sockets.
+// It returns the round-trip latency. When the process lacks CAP_NET_RAW the
+// dial fails with a permission error, which is reported gracefully by the probe.
+func icmpEcho(host string, deadline time.Time) (time.Duration, error) {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		ips, err := net.LookupIP(host)
+		if err != nil || len(ips) == 0 {
+			return 0, fmt.Errorf("dns lookup failed for ICMP")
+		}
+		ip = ips[0]
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return 0, fmt.Errorf("ICMP requires an IPv4 address")
+	}
+	d := time.Until(deadline)
+	if d <= 0 {
+		return 0, fmt.Errorf("timeout")
+	}
+	conn, err := net.DialTimeout("ip4:icmp", ip4.String(), d)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+
+	var msg [16]byte
+	msg[0] = 8 // ICMP echo request
+	binary.BigEndian.PutUint16(msg[4:6], uint16(time.Now().UnixNano()&0xFFFF))
+	binary.BigEndian.PutUint16(msg[6:8], 1)
+	copy(msg[8:], []byte("KiloHT"))
+	cs := icmpChecksum(msg[:])
+	binary.BigEndian.PutUint16(msg[2:4], cs)
+
+	start := time.Now()
+	if _, err := conn.Write(msg[:]); err != nil {
+		return 0, err
+	}
+	_ = conn.SetReadDeadline(deadline)
+	buf := make([]byte, 1500)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return 0, err
+	}
+	if n < 1 || buf[0] != 0 { // 0 = echo reply
+		return 0, fmt.Errorf("non-echo reply received")
+	}
+	return time.Since(start), nil
+}
+
+// sanitizeHost rejects any input that does not look like a hostname or IP.
+func sanitizeHost(raw string) (string, error) {
+	h := strings.TrimSpace(raw)
+	if h == "" {
+		return "", fmt.Errorf("host is required")
+	}
+	if len(h) > 253 {
+		return "", fmt.Errorf("host is too long")
+	}
+	if !hostnameRe.MatchString(h) {
+		return "", fmt.Errorf("host %q contains invalid characters", raw)
+	}
+	if strings.Contains(h, "--") || strings.HasPrefix(h, "-") {
+		return "", fmt.Errorf("host %q is not a valid hostname", raw)
+	}
+	return h, nil
+}
+
+func sanitizePort(p int) bool { return p >= 1 && p <= 65535 }
+
+func handleProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req probeRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	host, err := sanitizeHost(req.Host)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	var ports []int
+	if req.Port != 0 {
+		ports = append(ports, req.Port)
+	}
+	ports = append(ports, req.Ports...)
+	if len(ports) == 0 {
+		ports = []int{80, 443, 22}
+	}
+	dedup := map[int]bool{}
+	var clean []int
+	for _, p := range ports {
+		if !sanitizePort(p) {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": fmt.Sprintf("invalid TCP port %d", p)})
+			return
+		}
+		if !dedup[p] {
+			dedup[p] = true
+			clean = append(clean, p)
+		}
+	}
+	// Cap the port count to stay within the strict deadline.
+	if len(clean) > 20 {
+		clean = clean[:20]
+	}
+
+	resp := probeResponse{Host: host, Ports: []portResult{}}
+	start := time.Now()
+	deadline := start.Add(probeDeadline)
+
+	// DNS lookup.
+	if ips, lerr := net.LookupIP(host); lerr == nil {
+		strs := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			if ipv4 := ip.To4(); ipv4 != nil {
+				strs = append(strs, ipv4.String())
+			} else {
+				strs = append(strs, ip.String())
+			}
+		}
+		resp.DNS = dnsResult{Resolved: true, IPs: strs, TookMS: ms(time.Since(start))}
+	} else {
+		resp.DNS = dnsResult{Resolved: false, Error: lerr.Error(), TookMS: ms(time.Since(start))}
+	}
+
+	// ICMP echo probe (best effort; raw sockets may need root).
+	if lat, ierr := icmpEcho(host, deadline); ierr == nil {
+		resp.ICMP = icmpResult{Success: true, LatencyMS: ms(lat)}
+	} else {
+		resp.ICMP = icmpResult{Success: false, Error: ierr.Error()}
+	}
+
+	// TCP port reachability (the primary reachability signal).
+	openCount := 0
+	for _, p := range clean {
+		pr := portResult{Port: p}
+		addr := net.JoinHostPort(host, fmt.Sprintf("%d", p))
+		if time.Now().After(deadline) {
+			pr.Error = "skipped: global timeout reached"
+		} else {
+			dialer := net.Dialer{Timeout: time.Until(deadline)}
+			c, derr := dialer.DialContext(context.Background(), "tcp", addr)
+			if derr == nil {
+				_ = c.Close()
+				pr.Open = true
+				pr.LatencyMS = ms(time.Since(start))
+				openCount++
+			} else {
+				pr.Error = derr.Error()
+				pr.LatencyMS = ms(time.Since(start))
+			}
+		}
+		resp.Ports = append(resp.Ports, pr)
+	}
+	resp.OpenAll = openCount == len(clean)
+	resp.TookMS = ms(time.Since(start))
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func ms(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000.0
+}
+
+func writeJSON(w http.ResponseWriter, status int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+/* ================= ANALYTICS DASHBOARD ================= */
+
+type catBreakdown struct {
+	Category string `json:"category"`
+	Count    int    `json:"count"`
+}
+
+type recurring struct {
+	TreeID  string `json:"tree_id"`
+	Symptom string `json:"symptom"`
+	Count   int    `json:"count"`
+}
+
+type analyticsResponse struct {
+	TotalTickets      int            `json:"total_tickets"`
+	ResolvedCount     int            `json:"resolved_count"`
+	EscalatedCount    int            `json:"escalated_count"`
+	UnresolvedCount   int            `json:"unresolved_count"`
+	ResolutionRate    float64        `json:"resolution_rate"`
+	EscalationRate    float64        `json:"escalation_rate"`
+	AverageSteps      float64        `json:"average_steps_to_resolve"`
+	CategoryBreakdown []catBreakdown `json:"category_breakdown"`
+	RecurringIssues   []recurring    `json:"recurring_issues"`
+}
+
+func treeMeta() map[string]struct{ Category, Symptom string } {
+	dbMu.RLock()
+	defer dbMu.RUnlock()
+	data, err := os.ReadFile(databankFile)
+	if err != nil {
+		return map[string]struct{ Category, Symptom string }{}
+	}
+	var trees []Tree
+	if err := json.Unmarshal(data, &trees); err != nil {
+		return map[string]struct{ Category, Symptom string }{}
+	}
+	m := make(map[string]struct{ Category, Symptom string })
+	for _, t := range trees {
+		m[t.ID] = struct{ Category, Symptom string }{t.Category, t.Symptom}
+	}
+	return m
+}
+
+func handleAnalytics(store *ticketStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		meta := treeMeta()
+		tix := store.all()
+		resp := analyticsResponse{TotalTickets: len(tix)}
+		cats := map[string]int{}
+		trees := map[string]int{}
+		var steps []int
+		for _, t := range tix {
+			if t.Resolution != "" {
+				resp.ResolvedCount++
+			}
+			trail := strings.ToLower(strings.Join(t.AuditTrail, " "))
+			if strings.Contains(trail, "escalat") {
+				resp.EscalatedCount++
+			}
+			if m, ok := meta[t.TreeID]; ok {
+				cats[m.Category]++
+			} else {
+				cats["Unknown"]++
+			}
+			trees[t.TreeID]++
+			if t.Resolution != "" && len(t.AuditTrail) > 0 {
+				steps = append(steps, len(t.AuditTrail))
+			}
+		}
+		if resp.TotalTickets > 0 {
+			resp.ResolutionRate = float64(resp.ResolvedCount) / float64(resp.TotalTickets) * 100
+			resp.EscalationRate = float64(resp.EscalatedCount) / float64(resp.TotalTickets) * 100
+		}
+		if len(steps) > 0 {
+			sum := 0
+			for _, s := range steps {
+				sum += s
+			}
+			resp.AverageSteps = float64(sum) / float64(len(steps))
+		}
+		resp.UnresolvedCount = resp.TotalTickets - resp.ResolvedCount
+
+		for c, n := range cats {
+			resp.CategoryBreakdown = append(resp.CategoryBreakdown, catBreakdown{Category: c, Count: n})
+		}
+		sort.Slice(resp.CategoryBreakdown, func(i, j int) bool { return resp.CategoryBreakdown[i].Count > resp.CategoryBreakdown[j].Count })
+
+		var rec []recurring
+		for id, n := range trees {
+			rec = append(rec, recurring{TreeID: id, Count: n, Symptom: meta[id].Symptom})
+		}
+		sort.Slice(rec, func(i, j int) bool {
+			if rec[i].Count != rec[j].Count {
+				return rec[i].Count > rec[j].Count
+			}
+			return rec[i].TreeID < rec[j].TreeID
+		})
+		if len(rec) > 5 {
+			rec = rec[:5]
+		}
+		resp.RecurringIssues = rec
+
+		writeJSON(w, http.StatusOK, resp)
+	}
+}
+
+/* ================= ADMIN PIN / AUTH ================= */
+
+func adminPIN() string {
+	if p := os.Getenv("ADMIN_PIN"); p != "" {
+		return p
+	}
+	return "1234"
+}
+
+func handleAdminCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"protected": true})
+}
+
+// handleAdminVerify validates the supplied admin PIN without brute force pain.
+func handleAdminVerify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		PIN string `json:"pin"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false})
+		return
+	}
+	if strings.TrimSpace(body.PIN) != adminPIN() {
+		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "invalid PIN"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+}
+
+func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	got := r.Header.Get("X-Admin-PIN")
+	if strings.TrimSpace(got) != adminPIN() {
+		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "admin PIN required"})
+		return false
+	}
+	return true
+}
+
+/* ================= OLLAMA (optional, offline-graceful) ================= */
+
+func ollamaReachable() (bool, []string) {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	res, err := client.Get(ollamaBase + "/api/tags")
+	if err != nil {
+		return false, nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return false, nil
+	}
+	var tags struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&tags); err != nil {
+		return true, nil
+	}
+	var names []string
+	for _, m := range tags.Models {
+		if m.Name != "" {
+			names = append(names, m.Name)
+		}
+	}
+	return true, names
+}
+
+func handleOllamaStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ok, models := ollamaReachable()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"available": ok,
+		"models":    models,
+		"base":      ollamaBase,
+	})
+}
+
+func embedWithOllama(model, text string, client *http.Client) ([]float32, error) {
+	reqBody, _ := json.Marshal(map[string]interface{}{"model": model, "input": text})
+	req, _ := http.NewRequest(http.MethodPost, ollamaBase+"/api/embed", strings.NewReader(string(reqBody)))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("ollama status %d", res.StatusCode)
+	}
+	var out struct {
+		Embeddings [][]float32 `json:"embeddings"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<24)).Decode(&out); err != nil {
+		return nil, err
+	}
+	if len(out.Embeddings) == 0 || len(out.Embeddings[0]) == 0 {
+		return nil, fmt.Errorf("empty embedding result")
+	}
+	return out.Embeddings[0], nil
+}
+
+func cosineSim(a, b []float32) float64 {
+	var dot, na, nb float64
+	for i := 0; i < len(a) && i < len(b); i++ {
+		dot += float64(a[i]) * float64(b[i])
+		na += float64(a[i]) * float64(a[i])
+		nb += float64(b[i]) * float64(b[i])
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (sqrtFloat(na) * sqrtFloat(nb))
+}
+
+func sqrtFloat(x float64) float64 {
+	if x == 0 {
+		return 0
+	}
+	z := x / 2.0
+	for i := 0; i < 64; i++ {
+		z = 0.5 * (z + x/z)
+	}
+	return z
+}
+
+func tokenize(s string) map[string]int {
+	m := map[string]int{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
+	}) {
+		if len(w) > 1 {
+			m[w]++
+		}
+	}
+	return m
+}
+
+func scalarFallback(text string, trees []Tree) []map[string]interface{} {
+	input := tokenize(text)
+	type scored struct {
+		id, symptom string
+		score       int
+	}
+	var all []scored
+	for _, t := range trees {
+		hay := tokenize(t.Symptom + " " + t.Category + " " + strings.Join(t.Keywords, " ") + " " + strings.Join(t.Tags, " "))
+		score := 0
+		for w, c := range input {
+			if n, ok := hay[w]; ok {
+				score += c * n
+			}
+		}
+		all = append(all, scored{t.ID, t.Symptom, score})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].score > all[j].score })
+	var out []map[string]interface{}
+	for i, s := range all {
+		if i >= 5 || s.score == 0 {
+			break
+		}
+		out = append(out, map[string]interface{}{"tree_id": s.id, "symptom": s.symptom, "score": s.score})
+	}
+	return out
+}
+
+func loadTrees() []Tree {
+	data, err := os.ReadFile(databankFile)
+	if err != nil {
+		return nil
+	}
+	var trees []Tree
+	_ = json.Unmarshal(data, &trees)
+	return trees
+}
+
+func handleOllamaMatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid JSON"})
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	if text == "" || len(text) > 4000 {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "text is required (max 4000 chars)"})
+		return
+	}
+	trees := loadTrees()
+	if len(trees) == 0 {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"available": false, "error": "no data"})
+		return
+	}
+
+	ok, models := ollamaReachable()
+	if !ok || len(models) == 0 {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"available": false,
+			"matches":   scalarFallback(text, trees),
+		})
+		return
+	}
+	model := models[0]
+	client := &http.Client{Timeout: 15 * time.Second}
+	inputEmb, err := embedWithOllama(model, text, client)
+	if err != nil {
+		// Embedding failed (e.g. model missing); fall back to keyword scoring.
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"available": true, "model": model, "method": "fallback",
+			"matches": scalarFallback(text, trees),
+		})
+		return
+	}
+	type scored struct {
+		id, symptom string
+		sim         float64
+	}
+	var all []scored
+	for _, t := range trees {
+		hayText := t.Symptom + ". " + t.Category + ". " + strings.Join(t.Keywords, ", ") + ". " + strings.Join(t.Tags, ", ")
+		emb, eerr := embedWithOllama(model, hayText, client)
+		if eerr != nil {
+			continue
+		}
+		all = append(all, scored{t.ID, t.Symptom, cosineSim(inputEmb, emb)})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].sim > all[j].sim })
+	var out []map[string]interface{}
+	for i, s := range all {
+		if i >= 5 || s.sim <= 0.0 {
+			break
+		}
+		out = append(out, map[string]interface{}{"tree_id": s.id, "symptom": s.symptom, "score": round2(s.sim)})
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"available": true, "model": model, "method": "embed", "matches": out})
+}
+
+func round2(x float64) float64 {
+	return float64(int(x*1000+0.5)) / 1000
+}
+
 const htmlUI = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -504,19 +1111,119 @@ const htmlUI = `<!DOCTYPE html>
   .toast { position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid #38bdf8; color: #f8fafc; padding: 14px 20px; border-radius: 8px; z-index: 100; font-weight: bold; }
   .err { color: #fca5a5; }
   pre.trail { background: #0f172a; color: #cbd5e1; padding: 12px; border-radius: 6px; font-size: 0.85rem; white-space: pre-wrap; max-height: 300px; overflow: auto; }
-</style>
-</head>
-<body>
-<div class="container">
-  <h1>Offline IT Troubleshooter</h1>
-  <div class="subtitle">CompTIA Tech+ 6-Step Guided Diagnostic Console</div>
 
-  <div class="tabs">
-    <div class="tab active" id="tab-triage" onclick="showTab('triage')">Triage</div>
-    <div class="tab" id="tab-history" onclick="showTab('history')">Ticket History</div>
-    <div class="tab" id="tab-editor" onclick="showTab('editor')">Tree Editor</div>
-    <div class="tab" id="tab-quickref" onclick="showTab('quickref')">IT Quick Reference</div>
-  </div>
+  /* --- Command Center additions --- */
+  .toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:1rem; padding:0.75rem 1rem; background:#1e293b; border:1px solid #334155; border-radius:10px; }
+  .toolbar .label { color:#94a3b8; font-size:0.8rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
+  .toolbar select.op-select { width:auto; margin:0; min-width:180px; }
+  .toolbar .spacer { flex:1; }
+  .toolbar .ai-badge { font-size:0.7rem; color:#a5f3fc; background:#0f172a; border:1px solid #334155; padding:3px 8px; border-radius:12px; }
+  .tab.online { background:#0e7490; color:#fff; border-color:#0e7490; }
+  .probe-panel { background:#0f172a; border:1px solid #334155; border-radius:10px; padding:1.2rem; margin-bottom:1rem; }
+  .probe-panel h3 { margin-top:0; color:#38bdf8; }
+  .probe-row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .probe-row input { flex:2; min-width:200px; }
+  .probe-row select { width:auto; min-width:140px; }
+  .probe-row button { flex:0 0 auto; margin:0; }
+  .probe-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin-top:1rem; }
+  .probe-card { background:#1e293b; border:1px solid #334155; border-radius:8px; padding:0.75rem; text-align:center; }
+  .probe-card .k { color:#94a3b8; font-size:0.75rem; text-transform:uppercase; letter-spacing:0.03em; }
+  .probe-card .v { font-size:1.35rem; font-weight:bold; margin-top:4px; }
+  .probe-card .s { font-size:0.8rem; color:#cbd5e1; }
+  .ok { color:#10b981; } .bad { color:#ef4444; } .warn { color:#f59e0b; }
+  .probe-notes { margin-top:0.75rem; color:#94a3b8; font-size:0.85rem; }
+  .attach-btn { margin-top:0.9rem; }
+  .analytics-stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:12px; margin-bottom:1.2rem; }
+  .stat-card { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:1rem; text-align:center; }
+  .stat-card .v { font-size:1.8rem; font-weight:bold; color:#38bdf8; }
+  .stat-card .k { color:#94a3b8; font-size:0.8rem; text-transform:uppercase; }
+  .bar-row { display:flex; align-items:center; gap:10px; margin:0.4rem 0; }
+  .bar-label { flex:0 0 25%; color:#cbd5e1; font-size:0.85rem; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bar-track { flex:1; background:#0f172a; border:1px solid #334155; border-radius:6px; height:22px; overflow:hidden; }
+  .bar-fill { height:100%; background:linear-gradient(90deg,#38bdf8,#0ea5e9); border-radius:6px; }
+  .bar-val { flex:0 0 40px; font-size:0.85rem; color:#e2e8f0; }
+  .packet { background:#0f172a; border:1px solid #f59e0b; border-left:6px solid #f59e0b; border-radius:8px; padding:1rem; margin-top:1rem; }
+  .packet h4 { margin-top:0; color:#f59e0b; }
+  .packet .kv { display:flex; gap:10px; margin:0.3rem 0; }
+  .packet .kv .k { flex:0 0 150px; color:#94a3b8; }
+  .packet pre { background:#111827; color:#cbd5e1; border-radius:6px; padding:10px; font-size:0.82rem; white-space:pre-wrap; max-height:220px; overflow:auto; }
+  .fixbtns { display:flex; gap:10px; flex-wrap:wrap; margin-top:1rem; }
+  .btn-fix { background:#10b981; color:#064e3b; }
+  .btn-fix.ps { background:#0ea5e9; color:#082f49; }
+  .matcher { margin-top:1rem; }
+  .match-item { display:flex; justify-content:space-between; align-items:center; background:#0f172a; border:1px solid #334155; border-radius:8px; padding:0.6rem 0.9rem; margin:0.4rem 0; }
+  .match-item.selected { border-color:#10b981; background:#0e3326; }
+  .overlay { position:fixed; inset:0; background:rgba(2,6,23,0.7); display:flex; align-items:center; justify-content:center; z-index:200; }
+  .modal { background:#1e293b; border:1px solid #38bdf8; border-radius:12px; padding:1.5rem; max-width:420px; width:90%; }
+  .modal h3 { margin-top:0; color:#38bdf8; }
+  .pincode { font-size:1.4rem; letter-spacing:0.5rem; text-align:center; font-family:monospace; }
+
+  /* --- Print / SOP View additions --- */
+  .sop-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#1e293b; border:1px solid #334155; border-radius:10px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
+  .sop-toolbar .label { color:#94a3b8; font-size:0.8rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; margin-right:0.25rem; }
+  .sop-toolbar .spacer { flex:1; }
+  .sop-method-banner { background:#0e7490; border:1px solid #38bdf8; color:#e0f2fe; padding:0.9rem 1.2rem; border-radius:8px; margin-bottom:1.2rem; }
+  .sop-method-banner .m-title { font-weight:bold; color:#f0fdff; font-size:1.05rem; }
+  .sop-method-banner ul { margin:0.5rem 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:0.2rem 1rem; font-size:0.85rem; }
+  .sop-section { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:1.2rem 1.4rem; margin-bottom:1.2rem; }
+  .sop-section h2 { margin:0 0 0.8rem; color:#38bdf8; font-size:1.15rem; border-bottom:2px solid #334155; padding-bottom:0.5rem; }
+  .sop-flow-node { border:1px solid #334155; background:#0f172a; border-radius:8px; padding:0.9rem 1rem; margin-bottom:0.7rem; break-inside:avoid; page-break-inside:avoid; }
+  .sop-flow-node .n-head { display:flex; align-items:center; gap:8px; margin-bottom:0.5rem; flex-wrap:wrap; }
+  .sop-node-id { background:#0284c7; color:#fff; font-weight:bold; padding:2px 9px; border-radius:12px; font-size:0.8rem; font-family:monospace; }
+  .sop-branch { margin-top:0.45rem; font-size:0.85rem; }
+  .sop-branch .yes { color:#10b981; font-weight:bold; }
+  .sop-branch .no { color:#ef4444; font-weight:bold; }
+  .sop-branch .next { color:#38bdf8; font-weight:bold; }
+  .sop-manual-tree { page-break-after:always; break-after:page; }
+  .sop-tag { display:inline-block; background:#334155; color:#e2e8f0; font-size:0.75rem; padding:2px 8px; border-radius:12px; margin:0 6px 6px 0; }
+</style>
+
+@media print {
+  @page { size: letter; margin: 0.5in; }
+  body { background:#ffffff !important; color:#000000 !important; padding:0 !important; }
+  .toolbar, .tabs, .sop-toolbar .btn-small, .sop-toolbar button,
+  .sop-skip-print, #toast { display:none !important; }
+  .container { max-width:100% !important; margin:0 !important; }
+  .card, .sop-section, .sop-flow-node { background:#ffffff !important; color:#000000 !important;
+    border:1px solid #000000 !important; box-shadow:none !important; }
+  .sop-method-banner { background:#ffffff !important; border:1px solid #000000 !important; color:#000000 !important; }
+  .sop-method-banner .m-title { color:#000000 !important; }
+  .sop-section h2 { color:#000000 !important; border-bottom:1px solid #000000 !important; }
+  h1, h2, h3, .step-label { color:#000000 !important; }
+  .step-label { color:#000000 !important; }
+  .instruction, .cmd-block, .expected, pre, .log, .node-box, .sop-flow-node { background:#ffffff !important; color:#000000 !important; border:1px solid #000000 !important; }
+  .sop-branch .yes, .sop-branch .no, .sop-branch .next { color:#000000 !important; }
+  .sop-node-id { background:#000000 !important; color:#ffffff !important; }
+  .sop-flow-node, .sop-flow-node * { color:#1e293b !important; }
+  .muted, .badge, .badge-sev, .pill, .sop-tag { color:#1e293b !important; border-color:#000000 !important; background:#ffffff !important; }
+  table.ref th, table.ref td { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
+  .badge-p1, .badge-p2, .badge-p3, .badge-p4, .badge-success { background:#ffffff !important; color:#000000 !important; }
+  .sop-flow-node, .card, .node-box, .cmd-block, tr, li { break-inside:avoid; page-break-inside:avoid; }
+  .sop-manual-tree { break-after:page; page-break-after:always; }
+  a[href]:after { content:none !important; }
+}
+
+</head>
+ <body>
+ <div class="container">
+   <div class="toolbar">
+     <span class="label">Operator</span>
+     <select id="op-select" class="op-select" onchange="setOperator(this.value)"></select>
+     <button class="btn-small btn-next" onclick="promptOperator()">Edit name</button>
+     <span class="spacer"></span>
+     <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
+   </div>
+   <h1>Offline IT Troubleshooter</h1>
+   <div class="subtitle">CompTIA Tech+ 6-Step Guided Diagnostic Console · v3.0 Command Center</div>
+
+   <div class="tabs">
+     <div class="tab active" id="tab-triage" onclick="showTab('triage')">Triage</div>
+     <div class="tab online" id="tab-probe" onclick="showTab('probe')">Live Probe</div>
+     <div class="tab" id="tab-analytics" onclick="showTab('analytics')">Analytics</div>
+     <div class="tab" id="tab-history" onclick="showTab('history')">Ticket History</div>
+     <div class="tab" id="tab-editor" onclick="showTab('editor')">Tree Editor</div>
+     <div class="tab" id="tab-quickref" onclick="showTab('quickref')">IT Quick Reference</div>
+   </div>
 
   <div id="app"></div>
   <div id="toast" class="toast hidden"></div>
@@ -531,7 +1238,16 @@ let auditLog = [];
 let navStack = []; // node key history for step-back (undo)
 let activeCategory = 'All';
 let operatorName = localStorage.getItem('operator') || '';
+let knownOperators = JSON.parse(localStorage.getItem('knownOperators') || '[]');
 let editorState = null; // { index, tree, isNew }
+// Command Center runtime state
+let collectedCommands = []; // all CLI commands seen so far in the current session
+let visitedEscalation = false; // true when the operator reached an escalation end
+let lastProbe = null;          // last network probe result object
+let adminUnlocked = false;     // session-level PIN state for the Tree Editor
+let adminPINValue = '';        // last verified PIN (held in-session for databank writes)
+let probeTabResult = null;     // last probe result shown in the Live Probe tab
+const DEFAULT_OPERATORS = ['cli','audit','tier1','tier2','netadmin','sysadmin'];
 
 const STEP_OPTIONS = [
   'Step 1: Intake',
@@ -546,18 +1262,71 @@ const STEP_OPTIONS = [
 async function init() {
   const res = await fetch('/api/databank');
   databank = await res.json();
+  populateOperatorSelect();
   renderHome('');
+  checkOllama();
 }
 init();
 
+function setOperator(v) {
+  operatorName = v;
+  localStorage.setItem('operator', v);
+  if (v && knownOperators.indexOf(v) === -1) { knownOperators.push(v); persistOperators(); }
+  toast('Operator set to ' + (v || 'anonymous') + '.');
+}
+function promptOperator() {
+  const v = prompt('Enter your operator/tech name:', operatorName);
+  if (v === null) return;
+  setOperator(v.trim());
+  populateOperatorSelect();
+  // keep any open triage operator field in sync
+  const opinput = document.getElementById('opname');
+  if (opinput) opinput.value = operatorName;
+}
+function populateOperatorSelect() {
+  const sel = document.getElementById('op-select');
+  if (!sel) return;
+  const ops = [];
+  DEFAULT_OPERATORS.concat(knownOperators).concat([operatorName]).forEach(o => {
+    if (o && ops.indexOf(o) === -1) ops.push(o);
+  });
+  sel.innerHTML = ops.map(o => '<option value="' + esc(o) + '"' + (o === 'Other…' ? '' : o === operatorName ? ' selected' : '') + '>' + esc(o) + '</option>').join('') +
+                  '<option value="__edit__">— Edit / set my name —</option>';
+  sel.value = ops.indexOf(operatorName) >= 0 ? operatorName : '';
+  if (ops.indexOf(operatorName) === -1 && operatorName) {
+    sel.innerHTML += '<option value="' + esc(operatorName) + '" selected>Other: ' + esc(operatorName) + '</option>';
+  }
+  sel.onchange = function(){
+    if (this.value === '__edit__') { this.value = operatorName; promptOperator(); }
+    else setOperator(this.value);
+  };
+}
+function persistOperators() { localStorage.setItem('knownOperators', JSON.stringify(knownOperators)); }
+
 function showTab(tab) {
-  ['triage','history','editor','quickref'].forEach(t => {
+  ['triage','probe','analytics','history','editor','quickref'].forEach(t => {
     document.getElementById('tab-'+t).classList.toggle('active', t === tab);
   });
   if (tab === 'triage') renderHome('');
+  else if (tab === 'probe') renderProbeTab();
+  else if (tab === 'analytics') renderAnalytics();
   else if (tab === 'history') renderHistory('');
-  else if (tab === 'editor') renderEditorList();
+  else if (tab === 'editor') { if (adminUnlocked) renderEditorList(); else ensureAdmin(null); }
   else if (tab === 'quickref') renderQuickRef('ports');
+}
+
+async function checkOllama() {
+  const el = document.getElementById('ai-badge');
+  el.textContent = 'AI Matcher: checking…';
+  try {
+    const r = await fetch('/api/ollama/status');
+    const d = await r.json();
+    el.textContent = d.available ? 'AI Matcher: online (' + (d.models[0] || 'model') + ')' : 'AI Matcher: Ollama offline — keyword fallback ready';
+    el.style.color = d.available ? '#10b981' : '#f59e0b';
+  } catch(e) {
+    el.textContent = 'AI Matcher: unavailable';
+    el.style.color = '#ef4444';
+  }
 }
 
 function toast(msg, isErr) {
@@ -640,11 +1409,13 @@ function renderHome(filter) {
 
   let html = '<input type="text" placeholder="Describe user problem (e.g. no wifi, dead pc, black screen)..." oninput="renderHome(this.value)" value="' + esc(filter) + '" autofocus>';
   html += pills;
+  html += '<div style="margin-bottom:0.4rem"><button class="btn-small btn-next" onclick="renderSopManual()">&#128424; Print All Trees (Full Training Manual)</button></div>';
   filtered.forEach(t => {
     html += '<div class="card tree-item" onclick="startTree(\'' + t.id + '\')">' +
             severityBadge(t.severity) +
             '<span class="badge">' + esc(t.category) + ' (' + esc(t.id) + ')</span>' +
-            '<h3 style="margin:0.25rem 0 0 0;">' + esc(t.symptom) + '</h3></div>';
+            '<h3 style="margin:0.25rem 0 0 0;">' + esc(t.symptom) + '</h3>' +
+            '<div style="margin-top:0.4rem"><button class="btn-small btn-reset sop-skip-print" onclick="event.stopPropagation();renderSop(\'' + t.id + '\')">&#128424; SOP / Print View</button></div></div>';
   });
   if (!filtered.length) html += '<div class="card muted">No matching trees.</div>';
   document.getElementById('app').innerHTML = html;
@@ -654,8 +1425,11 @@ function startTree(id) {
   currentTree = databank.find(t => t.id === id);
   currentNodeKey = null;
   navStack = [];
+  collectedCommands = [];
+  visitedEscalation = false;
   auditLog = ['[' + new Date().toLocaleString() + '] ISSUE STARTED: ' + currentTree.symptom + ' (' + currentTree.id + ')'];
   let intakeHtml = currentTree.step1_intake.map(i => '<li>' + esc(i) + '</li>').join('');
+  if (currentTree.commands && currentTree.commands.length) collectedCommands = collectedCommands.concat(currentTree.commands);
   let treeCmds = currentTree.commands && currentTree.commands.length ? renderCommands(currentTree.commands) : '';
   document.getElementById('app').innerHTML =
     '<div class="card">' +
@@ -666,7 +1440,7 @@ function startTree(id) {
     '<ul>' + intakeHtml + '</ul>' +
     (treeCmds ? '<div class="step-label">Common Diagnostics</div>' + treeCmds : '') +
     '<div class="row">' +
-    '  <div><input type="text" id="opname" placeholder="Your name (operator)" value="' + esc(operatorName) + '" oninput="operatorName=this.value; localStorage.setItem(\'operator\', this.value);"></div>' +
+    '  <div><input type="text" id="opname" placeholder="Your name (operator)" value="' + esc(operatorName) + '" oninput="setOperator(this.value);populateOperatorSelect();"></div>' +
     '  <div><input type="text" id="opnotes" placeholder="Operator notes (add context here...)" value=""></div>' +
     '</div>' +
     '<button class="btn-next" onclick="beginNodes()">Confirm Intake & Start Diagnosis &rarr;</button>' +
@@ -697,8 +1471,12 @@ function goToNode(key, fromBack) {
   if (currentNodeKey && !fromBack) navStack.push(currentNodeKey);
   currentNodeKey = key;
   const node = currentTree.nodes[key];
+  if (node.commands && node.commands.length) collectedCommands = collectedCommands.concat(node.commands);
+  const isEscalation = (node.action || '').toLowerCase().indexOf('escalat') >= 0 || (node.step || '').indexOf('Escalate') >= 0;
+  if (isEscalation) visitedEscalation = true;
   const cmds = renderCommands(node.commands);
-  let html = '<div class="card"><div class="step-label">' + esc(node.step) + '</div>' +
+  let html = '<div style="margin-bottom:0.4rem"><button class="btn-small btn-reset sop-skip-print" onclick="renderSop(\'' + esc(currentTree.id) + '\')">&#128424; SOP / Print View</button></div>' +
+             '<div class="card"><div class="step-label">' + esc(node.step) + '</div>' +
              (navStack.length ? '<button class="btn-small btn-reset step-back" onclick="stepBack()">&larr; Back</button>' : '');
 
   if (node.prompt) {
@@ -728,7 +1506,18 @@ function goToNode(key, fromBack) {
 
   if (node.is_end) {
     const syncStr = JSON.stringify({ tree_id: currentTree.id, symptom: currentTree.symptom, operator: operatorName, notes: currentNotes(), audit_trail: auditLog });
+    let endTools = '';
+    if (collectedCommands.length) {
+      endTools += '<div class="fixbtns">' +
+                  '<button class="btn-fix btn-small" onclick="downloadFixScript(\'sh\')">&#11015; Download Fix Script (.sh for Linux)</button>' +
+                  '<button class="btn-fix ps btn-small" onclick="downloadFixScript(\'ps1\')">&#11015; Download Fix Script (.ps1 for Windows)</button>' +
+                  '</div>';
+    }
+    if (visitedEscalation) {
+      endTools += escalationPacketHtml();
+    }
     html += '<h3>Step 6: Auto-Generated Ticket Documentation</h3>' +
+            endTools +
             '<textarea class="log" readonly>' + esc(auditLog.join('\n')) + '</textarea><br><br>' +
             '<button class="btn-next" onclick="submitTicket(' + JSON.stringify(syncStr) + ')">Save Ticket &rarr;</button>' +
             '<button class="btn-reset" onclick="showTab(\'triage\')">Discard & Start New</button>';
@@ -765,6 +1554,267 @@ async function submitTicket(payload) {
   showTab('history');
 }
 
+/* ---------------- COMMAND CENTER: FIX SCRIPT + ESCALATION ---------------- */
+function downloadFixScript(kind) {
+  const tree = currentTree;
+  const cmds = collectedCommands.filter((c, i, a) => a.indexOf(c) === i);
+  if (!cmds.length) { toast('No remediation commands collected.', true); return; }
+  const safeId = (tree.id || 'fix').replace(/[^A-Za-z0-9_-]/g, '_');
+  const stamp = new Date().toISOString().slice(0, 10);
+  const header = 'Remediation script for: ' + tree.symptom + ' (' + tree.id + ')\n' +
+                 'Generated: ' + new Date().toLocaleString() + ' by ' + (operatorName || 'anonymous') + '\n' +
+                 'Category: ' + tree.category + ' | Severity: ' + (tree.severity || 'N/A');
+  let body;
+  if (kind === 'sh') {
+    body = '#!/usr/bin/env bash\n#\n# ' + header.replace(/\n/g, '\n# ') + '\nset -euo pipefail\n\n# -- Verify you have the right host before running --\n' +
+           cmds.map(c => c).join('\n') +
+           '\n\n# If any command above failed, re-check the expected output and escalate.\nexit 0\n';
+  } else {
+    body = '<#\n' + header + '\n#>\n$ErrorActionPreference = "Stop"\n\n# -- Verify you have the right host before running --\n' +
+           cmds.map(c => c).join('\n') +
+           '\n\n# If any command above failed, re-check the expected output and escalate.\nWrite-Host "Done."\n';
+  }
+  downloadBlob(body, safeId + '_fix_' + stamp + '.' + kind,
+    kind === 'sh' ? 'application/x-sh' : 'application/x-powershell');
+}
+
+function downloadBlob(content, filename, mime) {
+  const blob = new Blob([content], { type: mime + ';charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 400);
+}
+
+function escalationPacketText() {
+  const t = currentTree;
+  const lines = [];
+  lines.push('ESCALATION HANDOFF PACKET');
+  lines.push('==========================');
+  lines.push('Date:          ' + new Date().toLocaleString());
+  lines.push('Tree ID:       ' + t.id);
+  lines.push('Symptom:       ' + t.symptom);
+  lines.push('Category:      ' + t.category);
+  lines.push('Severity:      ' + (t.severity || 'N/A'));
+  lines.push('Operator:      ' + (operatorName || 'anonymous'));
+  lines.push('Notes:         ' + (currentNotes() || '(none)'));
+  if (lastProbe && lastProbe.host) {
+    lines.push('Probe Target:  ' + lastProbe.host);
+    lines.push('Probe DNS:     ' + (lastProbe.dns && lastProbe.dns.resolved ? 'resolved ' + (lastProbe.dns.ips || []).join(',') : 'FAILED'));
+    lines.push('Probe ICMP:    ' + (lastProbe.icmp && lastProbe.icmp.success ? 'ok ' + lastProbe.icmp.latency_ms.toFixed(1) + 'ms' : (lastProbe.icmp && lastProbe.icmp.error ? 'unavailable' : 'n/a')));
+    (lastProbe.ports || []).forEach(p => lines.push('Port ' + p.port + ':    ' + (p.open ? 'OPEN (' + p.latency_ms.toFixed(1) + 'ms)' : 'closed/timed out')));
+  }
+  if (auditLog.length) { lines.push(''); lines.push('--- Audit trail ---'); auditLog.forEach(l => lines.push(l)); }
+  return lines.join('\n');
+}
+
+function escalationPacketHtml() {
+  return '<div class="packet"><h4>&#9888;&#65039; Escalation Handoff Packet</h4>' +
+         '<div class="kv"><span class="k">Tree ID</span><span>' + esc(currentTree.id) + '</span></div>' +
+         '<div class="kv"><span class="k">Symptom</span><span>' + esc(currentTree.symptom) + '</span></div>' +
+         '<div class="kv"><span class="k">Category</span><span>' + esc(currentTree.category) + '</span></div>' +
+         '<div class="kv"><span class="k">Severity</span><span>' + esc(currentTree.severity || 'N/A') + '</span></div>' +
+         '<div class="kv"><span class="k">Operator</span><span>' + esc(operatorName || 'anonymous') + '</span></div>' +
+         '<div class="kv"><span class="k">Probe target</span><span>' + esc((lastProbe && lastProbe.host) || '(run Live Probe to include network results)') + '</span></div>' +
+         '<pre>' + esc(escalationPacketText()) + '</pre>' +
+         '<button class="btn-small btn-reset" onclick="copyEscalation()">&#128203; Copy Handoff Packet</button></div>';
+}
+
+function copyEscalation() {
+  const txt = escalationPacketText();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => toast('Escalation packet copied.')).catch(() => fallbackCopy(txt));
+  } else fallbackCopy(txt);
+}
+
+/* ---------------- COMMAND CENTER: LIVE PROBE ---------------- */
+function renderProbeTab() {
+  document.getElementById('app').innerHTML =
+    '<div class="probe-panel">' +
+    '<h3>&#9878;&#65039; Live Network / Port Probe</h3>' +
+    '<div class="probe-row">' +
+    '  <input type="text" id="probe-host" placeholder="Hostname or IP (e.g. server01 or 10.0.0.5)" value="' + esc(lastProbe ? lastProbe.host : '') + '">' +
+    '  <select id="probe-ports"><option value="">Default (80,443,22)</option><option value="80">80 (HTTP)</option><option value="443">443 (HTTPS)</option><option value="22">22 (SSH)</option><option value="3389">3389 (RDP)</option><option value="445">445 (SMB)</option><option value="53">53 (DNS)</option></select>' +
+    '  <button class="btn-next" onclick="runProbe()">Run Probe</button>' +
+    '</div>' +
+    '<div id="probe-results"></div>' +
+    '</div>' +
+    '<div id="probe-attach-area"></div>' +
+    (currentTree ? '<div class="card muted">Active session: <b>' + esc(currentTree.symptom) + '</b> (' + esc(currentTree.id) + '). Any probe result can be attached to the ticket audit log.</div>' +
+      '<button class="btn-small btn-reset" onclick="showTab(\'triage\')">&larr; Back to diagnosis</button>' : '<div class="muted">No active diagnosis. Run a probe now, or start a tree from the Triage tab to attach results to a ticket.</div>');
+}
+
+async function runProbe() {
+  const host = (document.getElementById('probe-host') ? document.getElementById('probe-host').value : '').trim();
+  const portSel = document.getElementById('probe-ports') ? document.getElementById('probe-ports').value : '';
+  if (!host) { toast('Enter a hostname or IP address.', true); return; }
+  const body = { host: host };
+  if (portSel) body.ports = [parseInt(portSel, 10)];
+  const out = document.getElementById('probe-results');
+  out.innerHTML = '<div class="muted">Probing <b>' + esc(host) + '</b>… strict 3s timeout.</div>';
+  let res;
+  try {
+    const r = await fetch('/api/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); out.innerHTML = '<div class="bad">Probe failed: ' + esc(e.error || r.status) + '</div>'; return; }
+    res = await r.json();
+  } catch (e) {
+    out.innerHTML = '<div class="bad">Probe failed: ' + esc(e.message) + '</div>'; return;
+  }
+  lastProbe = res;
+  probeTabResult = res;
+  renderProbeResult(res, out);
+  renderProbeAttach();
+}
+
+function renderProbeAttach() {
+  const area = document.getElementById('probe-attach-area');
+  if (!area) return;
+  area.innerHTML = '<button class="btn-next btn-small attach-btn" onclick="attachProbeToTicket()">Attach probe results to active ticket</button>';
+}
+
+function attachResultsToAudit(res) {
+  auditLog.push('[Probe] Target: ' + res.host);
+  if (res.dns) auditLog.push('[Probe] DNS: ' + (res.dns.resolved ? res.dns.ips.join(', ') : 'FAILED (' + res.dns.error + ')'));
+  if (res.icmp) auditLog.push('[Probe] ICMP: ' + (res.icmp.success ? 'ok ' + res.icmp.latency_ms.toFixed(1) + 'ms' : 'unavailable (' + res.icmp.error + ')'));
+  (res.ports || []).forEach(p => auditLog.push('[Probe] TCP ' + p.port + ': ' + (p.open ? 'OPEN ' + p.latency_ms.toFixed(1) + 'ms' : 'closed (' + (p.error || 'timeout') + ')')));
+  auditLog.push('[Probe] Overall verdict: ' + (res.open_all ? 'all probed ports reachable' : 'reachability problem detected'));
+}
+
+function attachProbeToTicket() {
+  if (!lastProbe) { toast('Run a probe first.', true); return; }
+  if (currentTree) {
+    attachResultsToAudit(lastProbe);
+    toast('Probe results appended to your active ticket audit log.');
+  } else {
+    toast('Attached to nothing — start a diagnosis tree first (Triage tab).', true);
+  }
+}
+
+function renderProbeResult(res, out) {
+  const dnsC = res.dns && res.dns.resolved ? '<span class="ok">' + esc((res.dns.ips || []).join(', ')) + '</span>' : '<span class="bad">FAILED</span>';
+  const icm = res.icmp ? (res.icmp.success ? '<span class="ok">' + res.icmp.latency_ms.toFixed(1) + ' ms</span>' : '<span class="warn">unavailable</span>') : '<span class="muted">n/a</span>';
+  const tcpHtml = (res.ports || []).map(p =>
+    '<div class="probe-card"><div class="k">TCP ' + p.port + '</div><div class="v ' + (p.open ? 'ok' : 'bad') + '">' + (p.open ? 'OPEN' : '---') + '</div>' +
+    '<div class="s">' + (p.open ? p.latency_ms.toFixed(1) + ' ms' : esc((p.error || 'timeout').substring(0, 40))) + '</div></div>').join('');
+  let summary;
+  if (res.dns && !res.dns.resolved) summary = '<div class="probe-notes"><b>DNS failure</b> — hostname did not resolve. Check the name, DHCP/DNS server, or try the IP directly.</div>';
+  else if (res.open_all) summary = '<div class="probe-notes"><span class="ok">&#10003; Host is reachable</span> — DNS resolved and every probe port is open.</div>';
+  else summary = '<div class="probe-notes"><span class="bad">&#9888; Reachability problem detected</span> — one or more ports closed/timed out. Inspect ports directly tied to the service.</div>';
+  out.innerHTML =
+    '<div class="probe-grid">' +
+    '<div class="probe-card"><div class="k">Host</div><div class="v" style="font-size:1rem">' + esc(res.host) + '</div><div class="s">took ' + res.took_ms.toFixed(1) + ' ms</div></div>' +
+    '<div class="probe-card"><div class="k">DNS</div><div class="v" style="font-size:0.95rem">' + dnsC + '</div></div>' +
+    '<div class="probe-card"><div class="k">ICMP / Ping</div><div class="v" style="font-size:1rem">' + icm + '</div></div>' +
+    tcpHtml +
+    '</div>' + summary;
+}
+
+/* ---------------- COMMAND CENTER: ANALYTICS + AI MATCHER ---------------- */
+async function renderAnalytics() {
+  const app = document.getElementById('app');
+  app.innerHTML = '<div class="muted">Loading analytics…</div>';
+  let a;
+  try {
+    const r = await fetch('/api/analytics');
+    a = await r.json();
+  } catch (e) { app.innerHTML = '<div class="card bad">Could not load analytics.</div>'; return; }
+  const rate = (x) => (isFinite(x) ? x.toFixed(1) : '0.0');
+  let stats =
+    '<div class="analytics-stats">' +
+    '<div class="stat-card"><div class="v">' + a.total_tickets + '</div><div class="k">Total Tickets</div></div>' +
+    '<div class="stat-card"><div class="v">' + a.resolved_count + '</div><div class="k">Resolved</div></div>' +
+    '<div class="stat-card"><div class="v">' + a.escalated_count + '</div><div class="k">Escalated</div></div>' +
+    '<div class="stat-card"><div class="v">' + a.unresolved_count + '</div><div class="k">Unresolved</div></div>' +
+    '<div class="stat-card"><div class="v">' + rate(a.resolution_rate) + '%</div><div class="k">Resolution Rate</div></div>' +
+    '<div class="stat-card"><div class="v">' + rate(a.escalation_rate) + '%</div><div class="k">Escalation Rate</div></div>' +
+    '<div class="stat-card"><div class="v">' + rate(a.average_steps_to_resolve) + '</div><div class="k">Avg Steps to Resolve</div></div>' +
+    '</div>';
+
+  let cat = '';
+  const maxCat = Math.max.apply(null, a.category_breakdown.map(c => c.count).concat([1]));
+  if (a.category_breakdown.length) {
+    cat = '<div class="card"><h3>Tickets by Category</h3>';
+    a.category_breakdown.forEach(c => {
+      cat += '<div class="bar-row"><span class="bar-label">' + esc(c.category) + '</span>' +
+             '<div class="bar-track"><div class="bar-fill" style="width:' + (c.count / maxCat * 100) + '%"></div></div>' +
+             '<span class="bar-val">' + c.count + '</span></div>';
+    });
+    cat += '</div>';
+  }
+
+  let rec = '';
+  if (a.recurring_issues.length) {
+    const maxR = Math.max.apply(null, a.recurring_issues.map(x => x.count).concat([1]));
+    rec = '<div class="card"><h3>Recurring Issues (top 5)</h3>';
+    a.recurring_issues.forEach(x => {
+      rec += '<div class="bar-row"><span class="bar-label">' + esc(x.tree_id) + '</span>' +
+             '<div class="bar-track"><div class="bar-fill" style="width:' + (x.count / maxR * 100) + '%"></div></div>' +
+             '<span class="bar-val">' + x.count + '</span></div>' +
+             '<div class="muted" style="padding-left:calc(25% + 10px);margin-top:-0.2rem">' + esc(x.symptom) + '</div>';
+    });
+    rec += '</div>';
+  }
+
+  const matcher = '<div class="card matcher"><h3>AI Symptom Matcher</h3>' +
+                  '<p class="muted">Paste a raw description, error message, or user quote. Ollama ranks the best-matching decision tree (keyword fallback when offline).</p>' +
+                  '<textarea id="match-input" rows="3" placeholder="e.g. user says: every morning my PC is slow after logon, event log shows a lot of DCOM errors"></textarea>' +
+                  '<button class="btn-next" onclick="runMatcher()">Match to a Tree &#8594;</button>' +
+                  '<div id="match-results"></div></div>';
+
+  app.innerHTML = stats + matcher + cat + rec +
+                  '<div style="margin-top:1rem"><button class="btn-small btn-next" onclick="window.open(\'/api/tickets/export\', \'_blank\')">&#11015; Export All Tickets (CSV)</button></div>';
+  runMatcher(); // click-driven; only prefill if input present
+}
+
+async function runMatcher() {
+  const inp = document.getElementById('match-input');
+  const out = document.getElementById('match-results');
+  if (!inp || !out) return;
+  const text = inp.value.trim();
+  if (!text) { out.innerHTML = '<div class="muted">Enter some text to match.</div>'; return; }
+  out.innerHTML = '<div class="muted">Matching…</div>';
+  let d;
+  try {
+    const r = await fetch('/api/ollama/match', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) });
+    d = await r.json();
+  } catch (e) { out.innerHTML = '<div class="bad">Matcher unavailable.</div>'; return; }
+  if (!d.available && !d.matches) { out.innerHTML = '<div class="warn">Ollama offline and no fallback available.</div>'; return; }
+  const note = d.available ? '<div class="muted">Mode: ' + esc(d.method || 'embed') + ' · model: ' + esc(d.model || 'unknown') + '</div>' : '<div class="muted">Ollama offline — using keyword fallback.</div>';
+  if (!d.matches || !d.matches.length) { out.innerHTML = note + '<div class="card muted">No strong matches. Try more specific symptoms (e.g. "no boot", "wifi drops", "account locked out").</div>'; return; }
+  out.innerHTML = note + '<button class="btn-small btn-next" onclick=startTree("' + d.matches[0].tree_id + '")>Start best match: ' + esc(d.matches[0].tree_id) + '</button>' +
+    d.matches.map(m => '<div class="match-item"><span><b>' + esc(m.tree_id) + '</b> — ' + esc(m.symptom) + '</span><span class="muted">' + (m.score) + '</span><button class="btn-small btn-reset" onclick=\'startTree("' + m.tree_id + '")\'>Open</button></div>').join('');
+}
+
+/* ---------------- ADMIN PIN GATE (TREE EDITOR) ---------------- */
+function ensureAdmin(cb) {
+  if (adminUnlocked) { cb(); return; }
+  document.getElementById('app').innerHTML =
+    '<div class="overlay"><div class="modal"><h3>&#128274; Admin Access Required</h3>' +
+    '<p class="muted">The Tree Editor and databank writes are admin-only.</p>' +
+    '<input type="password" class="pincode" id="pin-input" maxlength="8" placeholder="••••" autofocus>' +
+    '<div id="pin-msg" class="muted"></div>' +
+    '<button class="btn-next" onclick="submitPin(pinCallback)">Unlock</button>' +
+    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button></div></div>';
+  window.pinCallback = cb;
+}
+async function submitPin(cb) {
+  const el = document.getElementById('pin-input');
+  const msg = document.getElementById('pin-msg');
+  const pin = el ? el.value.trim() : '';
+  if (!pin) { msg.innerHTML = '<span class="bad">Enter the admin PIN.</span>'; return; }
+  const r = await fetch('/api/auth/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: pin }) });
+  const d = await r.json();
+  if (d.ok) {
+    adminUnlocked = true;
+    adminPINValue = pin;
+    toast('Admin unlocked.');
+    if (cb) cb();
+    else showTab('editor');
+  } else {
+    msg.innerHTML = '<span class="bad">Incorrect PIN.</span>';
+  }
+}
 /* ---------------- TICKET HISTORY ---------------- */
 async function refreshTickets() {
   const res = await fetch('/api/tickets');
@@ -1207,7 +2257,7 @@ async function saveTree() {
   }
   const res = await fetch('/api/databank', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Admin-PIN': adminPINValue || '' },
     body: JSON.stringify(target)
   });
   const resp = await res.json();
@@ -1220,6 +2270,126 @@ async function saveTree() {
   toast('Saved ' + t.id + ' (' + resp.count + ' trees). Validation passed.');
   editorState = null;
   renderEditorList();
+}
+
+/* ---------------- PRINT / SOP TRAINING VIEW ---------------- */
+function sopBranchLabel(n) {
+  if (n.prompt && n.choices && n.choices.length) {
+    return n.choices.map(c =>
+      '<div class="sop-branch">&#9654; <b>IF "' + esc(c.label) + '" </b>&rarr; <span class="next">Go to [' + esc(c.next) + ']</span>' +
+      (c.note ? ' &middot; <span class="muted">' + esc(c.note) + '</span>' : '') + '</div>').join('');
+  }
+  if (n.prompt) {
+    let s = '';
+    if (n.yes) s += '<div class="sop-branch"><span class="yes">IF YES</span> &rarr; <span class="next">Go to [' + esc(n.yes) + ']</span></div>';
+    if (n.no)  s += '<div class="sop-branch"><span class="no">IF NO</span> &rarr; <span class="next">Go to [' + esc(n.no) + ']</span></div>';
+    return s;
+  }
+  if (n.next) return '<div class="sop-branch">&#10148; <span class="next">Proceed to [' + esc(n.next) + ']</span></div>';
+  return '';
+}
+
+function sopNodeCard(key, n) {
+  const typeLabel = n.is_end ? 'End' : (n.prompt ? 'Question' : 'Action');
+  let body = '';
+  if (n.prompt) {
+    body += '<div><b>' + esc(n.prompt) + '</b></div>';
+    if (n.instruction) body += '<div class="muted" style="margin-top:0.3rem">' + esc(n.instruction) + '</div>';
+  } else if (n.action) {
+    body += '<div><b>' + esc(n.action) + '</b></div>';
+  }
+  if (n.commands && n.commands.length) {
+    body += '<div class="cmd-block" style="margin-top:0.5rem;padding:0.5rem;border:1px solid #334155;border-radius:6px"><code>' +
+            n.commands.map(c => esc(c)).join('<br>') + '</code></div>';
+  }
+  if (n.expected_output) body += '<div class="expected" style="margin-top:0.4rem;font-size:0.85rem;color:#94a3b8">Expected: ' + esc(n.expected_output) + '</div>';
+  body += sopBranchLabel(n);
+  return '<div class="sop-flow-node"><div class="n-head"><span class="sop-node-id">[' + esc(key) + ']</span>' +
+         '<span style="font-size:0.8rem;color:#94a3b8">' + esc(typeLabel) + ' &middot; ' + esc(n.step || '') + '</span>' + (n.is_end ? ' &#9989;' : '') +
+         '</div>' + body + '</div>';
+}
+
+function sopHeader(t, showButtons) {
+  let html = '<div class="sop-toolbar">';
+  if (showButtons) {
+    html += '<span class="label">Training SOP</span>' +
+            '<button class="btn-small btn-next" onclick="window.print()">&#128424; Print / Save as PDF</button>' +
+            '<button class="btn-small btn-reset" onclick="showTab(\'triage\')">&#8592; Back to Console</button>';
+  } else {
+    html += '<span class="label">Offline IT Troubleshooter - Full Training Manual</span>';
+  }
+  html += '<span class="spacer"></span><span class="sop-tag">' + esc(t.id) + '</span>' +
+          '<span class="sop-tag">' + esc(t.category) + '</span>' +
+          '<span class="sop-tag">Severity: ' + esc(t.severity || 'N/A') + '</span>' +
+          '</div>';
+  html += '<div style="margin-bottom:1rem">' +
+          '<h2 style="margin:0.2rem 0;font-size:1.5rem">' + esc(t.symptom) + '</h2>' +
+          '<div class="muted">Tree ID: ' + esc(t.id) + ' &middot; Category: ' + esc(t.category) + ' &middot; Severity: ' + severityBadge(t.severity) + '</div>' +
+          '</div>';
+  html += '<div class="sop-method-banner"><div class="m-title">CompTIA Tech+ 6-Step Guided Diagnostic Method</div>' +
+          '<ul>' +
+          '<li>1. Intake &amp; Data Safety</li>' +
+          '<li>2. Form a Theory of Probable Cause</li>' +
+          '<li>3. Test the Theory (Confirm Cause)</li>' +
+          '<li>4. Plan &amp; Implement a Fix</li>' +
+          '<li>5. Verify &amp; Prevent Recurrence</li>' +
+          '<li>6. Document Findings</li>' +
+          '</ul></div>';
+  return html;
+}
+
+function renderSop(id) {
+  const t = databank.find(x => x.id === id);
+  if (!t) { toast('Tree not found: ' + id, true); return; }
+  let html = sopHeader(t, true);
+  html += '<div class="sop-section"><h2>&#128203; Step 1: Intake Checklist &amp; Data Safety</h2>';
+  (t.step1_intake || []).forEach(line => {
+    html += '<div style="margin:0.25rem 0">&#9744; ' + esc(line) + '</div>';
+  });
+  html += '</div>';
+  html += '<div class="sop-section"><h2>&#129333; Decision Flow Map</h2>';
+  const keys = Object.keys(t.nodes || {});
+  keys.forEach(k => { html += sopNodeCard(k, t.nodes[k]); });
+  html += '<div class="muted" style="margin-top:0.5rem">Start node: <b>[' + esc(t.start_node) + ']</b></div>';
+  html += '</div>';
+  html += '<div class="sop-section"><h2>&#9989; Step 5: Verify &amp; Prevent Recurrence</h2>' +
+          '<div>&#9744; Re-test the symptom to confirm the fix resolved it.</div>' +
+          '<div>&#9744; Confirm no new issues were introduced (re-run key checks).</div>' +
+          '<div>&#9744; Apply preventive measures &amp; document follow-up steps.</div></div>';
+  html += '<div class="sop-section"><h2>&#8599;&#65039; Step 6: Escalation &amp; Documentation</h2>' +
+          '<div>&#9744; Record root cause, steps taken, and final outcome in the ticket.</div>' +
+          '<div>&#9744; Escalate if the fix cannot be verified or an active outage requires a higher tier.</div>' +
+          '<div>&#9744; Attach any fix scripts / escalation handoff packet to the ticket.</div></div>';
+  document.getElementById('app').innerHTML = html;
+}
+
+function renderSopManual() {
+  currentTree = null;
+  const meta = '<div class="sop-toolbar"><span class="label">Full Training Manual</span>' +
+               '<button class="btn-small btn-next" onclick="window.print()">&#128424; Print / Save as PDF (' + databank.length + ' trees)</button>' +
+               '<button class="btn-small btn-reset" onclick="showTab(\'triage\')">&#8592; Back to Console</button>' +
+               '<span class="spacer"></span></div>' +
+               '<div style="margin-bottom:1.5rem"><h2 style="margin:0 0 0.3rem">Offline IT Troubleshooting - Full Training Manual</h2>' +
+               '<div class="muted">CompTIA Tech+ 6-Step SODs for all ' + databank.length + ' scenarios. Generated ' + new Date().toLocaleDateString() + '.</div></div>';
+  let html = meta;
+  databank.forEach(t => {
+    html += '<div class="sop-manual-tree">' + sopHeader(t, false) +
+            '<div class="sop-section"><h2>Step 1: Intake Checklist &amp; Data Safety</h2>';
+    (t.step1_intake || []).forEach(line => { html += '<div style="margin:0.25rem 0">&#9744; ' + esc(line) + '</div>'; });
+    html += '</div>';
+    html += '<div class="sop-section"><h2>Decision Flow Map</h2>';
+    Object.keys(t.nodes || {}).forEach(k => { html += sopNodeCard(k, t.nodes[k]); });
+    html += '<div class="muted">Start node: <b>[' + esc(t.start_node) + ']</b></div></div>';
+    html += '<div class="sop-section"><h2>Step 5: Verify &amp; Prevent Recurrence</h2>' +
+            '<div>&#9744; Re-test the symptom to confirm the fix resolved it.</div>' +
+            '<div>&#9744; Confirm no new issues were introduced.</div>' +
+            '<div>&#9744; Apply preventive measures &amp; document follow-up steps.</div></div>';
+    html += '<div class="sop-section"><h2>Step 6: Escalation &amp; Documentation</h2>' +
+            '<div>&#9744; Record root cause, steps taken, and final outcome.</div>' +
+            '<div>&#9744; Escalate if the fix cannot be verified or an outage requires a higher tier.</div></div>';
+    html += '</div>';
+  });
+  document.getElementById('app').innerHTML = html;
 }
 
 showTab('triage');
@@ -1255,6 +2425,9 @@ func main() {
 		case http.MethodGet:
 			handleGetDatabank(w, r)
 		case http.MethodPost:
+			if !requireAdmin(w, r) {
+				return
+			}
 			handlePostDatabank(w, r)
 		default:
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1273,6 +2446,16 @@ func main() {
 	})
 
 	http.HandleFunc("/api/tickets/export", handleExportTickets(store))
+
+	http.HandleFunc("/api/probe", handleProbe)
+
+	http.HandleFunc("/api/analytics", handleAnalytics(store))
+
+	http.HandleFunc("/api/auth/check", handleAdminCheck)
+	http.HandleFunc("/api/auth/verify", handleAdminVerify)
+
+	http.HandleFunc("/api/ollama/status", handleOllamaStatus)
+	http.HandleFunc("/api/ollama/match", handleOllamaMatch)
 
 	http.HandleFunc("/api/tickets/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/api/tickets/")
