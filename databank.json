@@ -1,0 +1,4193 @@
+[
+  {
+    "id": "NET-001",
+    "category": "Networking \u0026 Connectivity",
+    "symptom": "No Internet Connection",
+    "severity": "P2-High",
+    "keywords": [
+      "wifi",
+      "internet",
+      "offline",
+      "network",
+      "ethernet",
+      "web",
+      "browser",
+      "no connectivity"
+    ],
+    "step1_intake": [
+      "Ask user: Did anything change recently (updates, moved desk, new cables)?",
+      "Check: Is this affecting only this computer or the entire office?",
+      "Safety Check: Save any open local work before resetting network adapters."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Copy the auto-generated audit log below into your ticketing system.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Fault isolated to ISP, router, or switch. Escalate ticket to Tier-2 Network Admin.",
+        "next": "DONE"
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Disable Airplane Mode, turn on Wi-Fi, or firmly reseat the Ethernet cable.",
+        "next": "V1"
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Renew the DHCP lease to obtain a valid IP address.",
+        "next": "V1",
+        "commands": [
+          "ipconfig /release",
+          "ipconfig /renew"
+        ],
+        "expected_output": "A valid IPv4 address in the site subnet, NOT 169.254.x.x."
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Flush DNS cache and try alternate DNS servers (8.8.8.8 / 1.1.1.1).",
+        "next": "V1",
+        "commands": [
+          "ipconfig /flushdns",
+          "nslookup google.com",
+          "ping 8.8.8.8"
+        ],
+        "expected_output": "nslookup resolves google.com; ping 8.8.8.8 replies."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is Airplane Mode OFF and Wi-Fi or Ethernet physically connected?",
+        "instruction": "Check the system tray network icon and physical RJ45 port link lights.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (IP Config)",
+        "prompt": "Does the machine have a valid IP address (NOT 169.254.x.x)?",
+        "instruction": "Open Terminal/CMD and run ipconfig (Windows) or 'ip a' (Linux).",
+        "yes": "N3",
+        "no": "F2",
+        "commands": [
+          "ipconfig",
+          "ip addr"
+        ],
+        "expected_output": "A startable IPv4 (e.g. 192.168.1.20) and correct subnet/gateway."
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (DNS)",
+        "prompt": "Can you ping 8.8.8.8, but fail to ping google.com?",
+        "instruction": "Run ping 8.8.8.8 followed by ping google.com in terminal.",
+        "yes": "F3",
+        "no": "ESC",
+        "commands": [
+          "ping 8.8.8.8 -n 4",
+          "ping google.com"
+        ],
+        "expected_output": "IP ping replies; name ping times out = DNS issue."
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the user load external websites and internal network shares now?",
+        "instruction": "Preventive Tip: secure loose patch cables or update Wi-Fi drivers.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "ping google.com"
+        ]
+      }
+    },
+    "commands": [
+      "ipconfig",
+      "ipconfig /release",
+      "ipconfig /renew",
+      "ping 8.8.8.8",
+      "ping google.com",
+      "nslookup google.com"
+    ],
+    "expected_output": "Stable IP, gateway reachable, DNS resolving, web loads.",
+    "tags": [
+      "dns",
+      "dhcp",
+      "link",
+      "ethernet",
+      "wifi"
+    ]
+  },
+  {
+    "id": "NET-004",
+    "category": "Networking \u0026 Connectivity",
+    "symptom": "DNS Resolution Failure ('Server not found')",
+    "severity": "P3-Normal",
+    "keywords": [
+      "dns",
+      "server not found",
+      "name resolution",
+      "nslookup",
+      "dns probe",
+      "cannot resolve",
+      "website not loading"
+    ],
+    "step1_intake": [
+      "Ask user: Is VPN connected and which sites fail - all or just some?",
+      "Check: Is this one workstation or all users?",
+      "Note: DNS failure vs no-route are different - verify whether IP pings work."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Log the DNS cause, the corrected setting, and verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "DNS issue persists across workstations - escalate to Network/DNS admin to inspect the server or filter.",
+        "next": "DONE",
+        "commands": [
+          "nslookup -type=SOA company.com"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Point the adapter to correct DNS servers (corporate or 8.8.8.8/1.1.1.1) and enable DHCP again if manually mis-set.",
+        "next": "V1",
+        "commands": [
+          "netsh interface ip set dns \"Ethernet\" static 10.0.0.1",
+          "ipconfig /flushdns"
+        ],
+        "expected_output": "DHCP assigns working DNS; flush clears cached bad entries."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Restart the DNS client service and flush resolver cache.",
+        "next": "V1",
+        "commands": [
+          "ipconfig /flushdns",
+          "net stop dnscache \u0026\u0026 net start dnscache"
+        ],
+        "expected_output": "Resolver cache cleared; client service restarted cleanly."
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Disconnect VPN and test name resolution on the corporate network directly.",
+        "next": "V1",
+        "commands": [
+          "nslookup google.com"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does 'ping \u003cIP\u003e' work but 'ping \u003chostname\u003e' fails?",
+        "instruction": "This isolates DNS (name) vs routing (IP) problems.",
+        "yes": "N2",
+        "no": "F1",
+        "commands": [
+          "ping 8.8.8.8",
+          "ping google.com"
+        ],
+        "expected_output": "IP pings OK, hostname fails = DNS issue."
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Are the DNS settings wrong (manual bogus servers) or is the DNS service/component broken?",
+        "instruction": "Check adapter DNS servers and run nslookup against a public server.",
+        "yes": "F2",
+        "no": "F3",
+        "commands": [
+          "nslookup google.com 8.8.8.8"
+        ],
+        "expected_output": "Resolves against 8.8.8.8, so local DNS config/server is at fault."
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does a browser now load external and internal sites correctly?",
+        "instruction": "Preventive Tip: pin DNS servers to corporate values and monitor DNS health.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "nslookup google.com"
+        ]
+      }
+    },
+    "commands": [
+      "ipconfig /flushdns",
+      "nslookup google.com",
+      "ipconfig /all"
+    ],
+    "expected_output": "Hostnames resolve to valid IPs.",
+    "tags": [
+      "dns",
+      "nslookup",
+      "resolv"
+    ]
+  },
+  {
+    "id": "NET-005",
+    "category": "Networking \u0026 Connectivity",
+    "symptom": "DHCP Exhaustion / No Valid IP (169.254 / APIPA)",
+    "severity": "P2-High",
+    "keywords": [
+      "dhcp",
+      "169.254",
+      "apipa",
+      "no ip",
+      "unidentified network",
+      "ipconfig 0.0.0.0",
+      "limited connectivity"
+    ],
+    "step1_intake": [
+      "Ask user: Is the message 'Unidentified network' or 'Limited connectivity'?",
+      "Check: Are many devices failing simultaneously (scope exhaustion) or just one?",
+      "Gather: Run ipconfig and note whether address shows 169.254.x.x (APIPA)."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Log the DHCP scope health, client state, and fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Server-side DHCP failure/corruption - escalate to Network/DHCP admin to inspect the scope.",
+        "next": "DONE",
+        "commands": [
+          "dhcp server event log"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Client-side reset: renew the lease; if a static/blank IP is set, return adapter to Obtain automatically.",
+        "next": "V1",
+        "commands": [
+          "ipconfig /release",
+          "ipconfig /renew"
+        ],
+        "expected_output": "Address changes from 169.254.x.x to a scope address."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "The fault is the physical link or switch port - fix cabling/port and retry the lease. Avoid overlapping static IPs.",
+        "next": "V1",
+        "commands": [
+          "ping 192.168.1.1"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does ipconfig show 169.254.x.x (APIPA) or 0.0.0.0?",
+        "instruction": "APIPA means DHCP was never obtained; 0.0.0.0 often means disconnect or static misconfig.",
+        "yes": "N2",
+        "no": "F2",
+        "commands": [
+          "ipconfig /all"
+        ],
+        "expected_output": "Confirms failover/APIPA address and adapter DHCP=Yes."
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is only this one device failing to get DHCP, or many in the subnet at once?",
+        "instruction": "Many failing = scope exhaustion/server. Single device = that NIC/port/lease.",
+        "yes": "F1",
+        "no": "ESC"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the device now pull a valid 192.168.x (non-APIPA) address and reach the gateway?",
+        "instruction": "Preventive Tip: audit scope utilization and reserve static devices.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "ipconfig",
+          "ping gateway"
+        ],
+        "expected_output": "Valid IP assigned; gateway responds."
+      }
+    },
+    "commands": [
+      "ipconfig /release",
+      "ipconfig /renew",
+      "ipconfig /all"
+    ],
+    "expected_output": "Device obtains a valid DHCP-scoped IP.",
+    "tags": [
+      "dhcp",
+      "apipa",
+      "169.254",
+      "scope"
+    ]
+  },
+  {
+    "id": "NET-006",
+    "category": "Networking \u0026 Connectivity",
+    "symptom": "VLAN Mismatch / Wrong Subnet (resource unreachable)",
+    "severity": "P2-High",
+    "keywords": [
+      "vlan",
+      "wrong subnet",
+      "can't reach server",
+      "same ip different vlan",
+      "no route",
+      "resources unreachable",
+      "access denied network"
+    ],
+    "step1_intake": [
+      "Ask: Does the user reach some servers but not specific ones on the same physical network?",
+      "Check: Is the port assigned to the correct VLAN in the switch config?",
+      "Note: VLAN mismatch gives exactly this - some things work, others don't (L2 vs L3 segmentation)."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Record the port/VLAN correction and routing verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Switch port/VLAN or routing reconfiguration needed - escalate to Network admin with port \u0026 uplink details.",
+        "next": "DONE",
+        "commands": [
+          "show vlan"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Move the workstation to the correct unused port or have the switch admin change the port's switchport access VLAN, then re-test reachability.",
+        "next": "V2",
+        "commands": [
+          "show mac address-table interface Gi1/0/1"
+        ],
+        "expected_output": "VLAN on the port matches the workstation's expected access VLAN."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Was the machine moved to a different wall outlet/port today, or is it now on the guest/phone VLAN by config error?",
+        "instruction": "Physical moves and port-config drift are the top causes of VLAN mismatch.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Can you ping the gateway for the *target* subnet, and is the machine IP/subnet in the same range as the resource?",
+        "instruction": "Compare the workstation IP to the resource IP; mismatched subnet = wrong VLAN.",
+        "yes": "ESC",
+        "no": "V2",
+        "commands": [
+          "ipconfig",
+          "ping 10.20.5.10"
+        ],
+        "expected_output": "Workstation subnet differs from resource subnet."
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the user now reach the resource server / printer on the intended VLAN?",
+        "instruction": "Preventive Tip: document switchport-to-VLAN mapping and use port security / 802.1x.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "ipconfig",
+      "ping 10.20.5.10"
+    ],
+    "expected_output": "Workstation and resources share the correct routed VLAN/subnet.",
+    "tags": [
+      "vlan",
+      "subnet",
+      "routing",
+      "switchport"
+    ]
+  },
+  {
+    "id": "NET-007",
+    "category": "Networking \u0026 Connectivity",
+    "symptom": "SSL/TLS Certificate / Untrusted Connection Error",
+    "severity": "P3-Normal",
+    "keywords": [
+      "certificate error",
+      "ssl",
+      "tls",
+      "untrusted",
+      "cert_expired",
+      "net::err",
+      "not secure",
+      "handshake failed"
+    ],
+    "step1_intake": [
+      "Ask: Does the error appear only for one site or every HTTPS site?",
+      "Note the exact error text (expired, self-signed, name mismatch, untrusted root).",
+      "Check the workstation clock - certificate validity depends on correct time."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the certificate issue, device time fix, and site verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Server-side expired/misconfigured certificate - escalate to the web/CA admin to renew the cert.",
+        "next": "DONE",
+        "commands": [
+          "openssl s_client -connect example.com:443 -servername example.com"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Sync the device clock with the correct time zone and enable automatic time.",
+        "next": "V1",
+        "commands": [
+          "sudo timedatectl set-ntp true",
+          "w32tm /resync"
+        ],
+        "expected_output": "Clock within certificate validity window."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Clear the SSL state, update the certificate/root store, or re-import the corporate root CA.",
+        "next": "V1",
+        "commands": [
+          "certutil -syncWithWU",
+          "certmgr.msc"
+        ],
+        "expected_output": "Root/intermediate CAs present and trusted."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the device clock/date correct within a few minutes of real time?",
+        "instruction": "A wrong clock makes every fresh cert look expired or not-yet-valid.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the failing site a corporate/internal site signed by your own CA, or a public site?",
+        "instruction": "Internal sites need the org root CA installed; a public error points to a broken interception proxy.",
+        "yes": "F2",
+        "no": "ESC"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the site now load over HTTPS with a valid padlock?",
+        "instruction": "Preventive Tip: pin time sync and maintain the corporate CA in the trusted store.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "curl -vI https://example.com"
+        ]
+      }
+    },
+    "commands": [
+      "curl -vI https://example.com",
+      "openssl s_client -connect example.com:443"
+    ],
+    "expected_output": "Certificate chain valid, trusted, and within validity dates.",
+    "tags": [
+      "ssl",
+      "tls",
+      "certificate",
+      "https"
+    ]
+  },
+  {
+    "id": "NET-008",
+    "category": "Networking \u0026 Connectivity",
+    "symptom": "Packet Loss / High Latency",
+    "severity": "P2-High",
+    "keywords": [
+      "packet loss",
+      "high latency",
+      "lag",
+      "ping spikes",
+      "high ping",
+      "jitter",
+      "dropped packets"
+    ],
+    "step1_intake": [
+      "Ask: Is the lag in a specific app (VoIP/games/RDP) or system-wide?",
+      "Identify the endpoint: excessive loss to the gateway vs to a remote server.",
+      "Record a baseline ping so later fixes can be compared."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document loss/jitter numbers before/after and the fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Loss persists on a clean path - escalate to ISP/Network admin to inspect WAN/backbone.",
+        "next": "DONE",
+        "commands": [
+          "traceroute 8.8.8.8"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the Wi-Fi/cabling: move closer, use 5GHz/Ethernet, replace damaged cable, and test with a wired drop.",
+        "next": "V1",
+        "commands": [
+          "ping -n 20 192.168.1.1"
+        ],
+        "expected_output": "Sub-2% loss on wired link, low jitter."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Pause large downloads/backups/streams saturating the link and re-test latency.",
+        "next": "V2",
+        "commands": [
+          "ping -n 20 8.8.8.8"
+        ]
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Contact the ISP about WAN loss and test the modem directly with a wired client.",
+        "next": "V2"
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Run a sustained ping to the local gateway - do you see loss/jitter?",
+        "instruction": "Clean to gateway + loss to WAN = upstream/ISP. Loss to gateway = local link.",
+        "yes": "N2",
+        "no": "F1",
+        "commands": [
+          "ping -n 30 192.168.1.1"
+        ],
+        "expected_output": "Reports loss % and min/avg/max/mdev latency."
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the loss to the gateway also present, or only when pinging remote/internet hosts?",
+        "instruction": "Local loss = Wi-Fi/cable/port. Remote-only loss = WAN/ISP/router bottleneck.",
+        "yes": "F1",
+        "no": "N3"
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the link saturated by high-bandwidth traffic at the time of the lag?",
+        "instruction": "Quality of service or a bandwidth hog causes jitter to everything.",
+        "yes": "F2",
+        "no": "F3"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "action": "Success - local link now clean. Compare sustained ping and note any remaining WAN jitter.",
+        "next": "V2"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is loss under ~1% and latency stable for a 60-second sustained test?",
+        "instruction": "Preventive Tip: enable QoS, use wired drops for latency-sensitive roles.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "ping -n 60 8.8.8.8"
+        ]
+      }
+    },
+    "commands": [
+      "ping -n 30 192.168.1.1",
+      "ping -n 60 8.8.8.8",
+      "tracert google.com"
+    ],
+    "expected_output": "Loss % low, stable latency, clean traceroute.",
+    "tags": [
+      "packet loss",
+      "latency",
+      "jitter",
+      "ping"
+    ]
+  },
+  {
+    "id": "OS-001",
+    "category": "Windows OS \u0026 Boot",
+    "symptom": "BSOD / Blue Screen Stop Code",
+    "severity": "P1-Critical",
+    "keywords": [
+      "bsod",
+      "blue screen",
+      "stop code",
+      "crash",
+      "microsoft support",
+      "kernel",
+      "critical_process_died",
+      "freeze on boot"
+    ],
+    "step1_intake": [
+      "Collect the EXACT stop code (e.g. MEMORY_MANAGEMENT, DRIVER_IRQL_NOT_LESS_OR_EQUAL).",
+      "Ask what changed recently (driver, update, hardware, app).",
+      "Backup local data; note if it reboots in a loop."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Publish the stop code + root cause to the knowledge base.",
+        "is_end": true,
+        "commands": [
+          "Get-WinEvent -LogName System -FilterXPath '*[System[Provider[@Name=\"Microsoft-Windows-WER-SystemErrorReporting\"]]]'"
+        ]
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Persistent crashes suggest RAM, disk, or GPU - escalate to Tier-2 for memtest / SMART/ stress.",
+        "next": "DONE",
+        "commands": [
+          "chkdsk C: /f"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Roll back the recently changed driver/update/hardware and test stability.",
+        "next": "V1",
+        "commands": [
+          "wmic qfe list brief"
+        ]
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Repair system files and integrity.",
+        "next": "V1",
+        "commands": [
+          "sfc /scannow",
+          "DISM /Online /Cleanup-Image /RestoreHealth"
+        ],
+        "expected_output": "No integrity violations; DISM exits clean."
+      },
+      "F4": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Repair or reinstall the suspect app and verify vendor compatibility.",
+        "next": "V1"
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Trigger)",
+        "prompt": "What triggered the BSOD / when does it crash?",
+        "instruction": "The trigger determines the component to inspect.",
+        "choices": [
+          {
+            "label": "Right after boot / boot loop",
+            "next": "N2"
+          },
+          {
+            "label": "After installing update/driver/hardware",
+            "next": "F2"
+          },
+          {
+            "label": "Only under a specific app or operation",
+            "next": "F4"
+          },
+          {
+            "label": "Random / unpredictable",
+            "next": "N3"
+          }
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Does the crash happen in normal Windows (system files) or always at the logo (driver)?",
+        "instruction": "Boot-loop at logo = disk/driver; random in OS = RAM/disk.",
+        "yes": "F3",
+        "no": "N3"
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is this a single app crashing or system-wide instability?",
+        "instruction": "Single app = app-specific; system-wide = RAM/disk/driver.",
+        "yes": "F4",
+        "no": "ESC"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the machine run stable for a test period without a BSOD?",
+        "instruction": "Preventive Tip: restore points, driver whitelisting.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "systeminfo"
+        ]
+      }
+    },
+    "commands": [
+      "wmic qfe list brief",
+      "sfc /scannow",
+      "DISM /Online /Cleanup-Image /RestoreHealth",
+      "chkdsk C: /f"
+    ],
+    "expected_output": "System files clean and consistent.",
+    "tags": [
+      "bsod",
+      "stop code",
+      "crash",
+      "windows"
+    ]
+  },
+  {
+    "id": "OS-006",
+    "category": "Windows OS \u0026 Boot",
+    "symptom": "BitLocker Recovery Loop / Asking for Recovery Key",
+    "severity": "P1-Critical",
+    "keywords": [
+      "bitlocker",
+      "recovery key",
+      "blue screen recovery",
+      "bitlocker loop",
+      "enter recovery key",
+      "drive encrypted"
+    ],
+    "step1_intake": [
+      "Confirm the loop: PC boots into BitLocker recovery screen every time.",
+      "Note whether the machine is domain-joined (key stored in AD) and if a key backup exists.",
+      "Safety: Never bypass BitLocker unless you have recovered the key."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document key source used (AD / account / file) and boot verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Recovery key unrecoverable - this is severe data-loss risk. Escalate to admin to recover from TPM/AD or re-image.",
+        "next": "DONE",
+        "commands": [
+          "manage-bde -status C:"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Retrieve the 48-digit recovery key from AD (computer object), the user's account, or the saved .txt/key file.",
+        "next": "V2",
+        "commands": [
+          "Get-ADComputer -Filter {Name -eq \"$env:computername\"} -Property msFVE-RecoveryPassword"
+        ],
+        "expected_output": "msFVE-RecoveryPassword returns the 48-digit key."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Was the loop preceded by a BIOS/firmware update, hardware change, or CMOS reset?",
+        "instruction": "TPM binding changes invalidate automatic unlock.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Does the machine have a TPM and is the platform validation currently failing?",
+        "instruction": "Check manage-bde status for the prototype; re-enable automatic unlock after key entry.",
+        "yes": "F1",
+        "no": "F1",
+        "commands": [
+          "manage-bde -status"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "After entering the recovery key and rebooting, does Windows reach the desktop without re-asking?",
+        "instruction": "Preventive Tip: suspend protection before BIOS updates; back up the key to AD.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "manage-bde -status",
+      "manage-bde -protectors -disable C:",
+      "Get-ADComputer ... -Property msFVE-RecoveryPassword"
+    ],
+    "expected_output": "PC reaches desktop; BitLocker protector status reported.",
+    "tags": [
+      "bitlocker",
+      "recovery",
+      "tpm",
+      "encryption"
+    ]
+  },
+  {
+    "id": "OS-007",
+    "category": "Windows OS \u0026 Boot",
+    "symptom": "Windows Update Stuck / Hangs",
+    "severity": "P3-Normal",
+    "keywords": [
+      "windows update stuck",
+      "update 0%",
+      "update hanging",
+      "update not installing",
+      "0x8024002e",
+      "update failed install"
+    ],
+    "step1_intake": [
+      "Ask: Is the update stuck on download, install, or a pending restart?",
+      "Confirm the machine is on AC power and has free disk space.",
+      "Note: never reboot during feature-update install."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Log the KB, the stuck phase, the fix, and successful completion.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Update stack corrupt after reset - escalate to Tier-2 to download the standalone package.",
+        "next": "DONE",
+        "commands": [
+          "Get-WindowsUpdateLog"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix connectivity/disk space first, then retry the update over Ethernet.",
+        "next": "V1",
+        "commands": [
+          "Get-PSDrive C"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reset the update stack: stop services, clear caches, restart services, then retry.",
+        "next": "V1",
+        "commands": [
+          "net stop wuauserv",
+          "ren C:\\Windows\\SoftwareDistribution SoftwareDistribution.old",
+          "net start wuauserv"
+        ],
+        "expected_output": "Services restarted; update proceeds to install."
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Wait 15-20 minutes longer - feature updates spend a long time 'stuck'; if still stalled run the Windows Update Troubleshooter.",
+        "next": "V1",
+        "commands": [
+          "msdt.exe /id WindowsUpdateDiagnostic"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the update stuck at 0% download, on the install phase, or on 'pending reboot'?",
+        "instruction": "Stuck 0% = network/service. Stuck install = cache integrity. Pending reboot = just needs time/restart.",
+        "yes": "N2",
+        "no": "F3"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Did it hang at 0% (download/network) or stall midway (install)?",
+        "instruction": "0% download = wuauserv/network. Mid-install stall = update cache or component store.",
+        "yes": "F1",
+        "no": "F2"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does Windows Update history now show the update 'Succeeded'?",
+        "instruction": "Preventive Tip: schedule updates in maintenance windows; keep restore point before feature updates.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-History | Select-Object -First 5"
+        ]
+      }
+    },
+    "commands": [
+      "net stop wuauserv",
+      "net start wuauserv",
+      "sfc /scannow",
+      "DISM /Online /Cleanup-Image /RestoreHealth"
+    ],
+    "expected_output": "wuauserv restarted and updates install successfully.",
+    "tags": [
+      "windows update",
+      "stuck",
+      "wuauserv",
+      "patch"
+    ]
+  },
+  {
+    "id": "OS-008",
+    "category": "Windows OS \u0026 Boot",
+    "symptom": "Corrupt User Profile / Temporary Profile Loaded",
+    "severity": "P1-Critical",
+    "keywords": [
+      "corrupt profile",
+      "temporary profile",
+      "outlook profile",
+      "user profile",
+      "can't sign in profile",
+      "we can't sign into your account"
+    ],
+    "step1_intake": [
+      "Confirm the sign-in message 'We can't sign into your account' or temp profile banner.",
+      "Note the profile path and whether the user's data is in C:\\Users\\\u003cname\u003e.",
+      "Backup the user's local profile folders before creating a new profile."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the profile rebuild and data migration performed.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Profile registry and existing settings in use - escalate to Tier-2 to recover full desktop/app state safely.",
+        "next": "DONE",
+        "commands": [
+          "Get-ChildItem C:\\Users"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Sign in, immediately back up the original user folder (Desktop, Documents, Downloads, Favorites, PST/OST) before touching anything.",
+        "next": "F2",
+        "commands": [
+          "robocopy \"C:\\Users\\jdoe\" \"D:\\Backups\\jdoe\" /E /COPY:DAT"
+        ],
+        "expected_output": "User data copied to backup share."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Rename the offending profile folder and registry ProfileImagePath, then sign out/in to let Windows build a fresh profile.",
+        "next": "V1",
+        "commands": [
+          "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\*' | Where SID -eq $sid"
+        ],
+        "expected_output": "Profile rebuilt and cached files re-downloaded."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the profile folder locked by the old session (task manager still shows the old user process)?",
+        "instruction": "A lingering process prevents rebuilding; reboot once to clear it.",
+        "yes": "F2",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the new profile load without a temp-profile banner and re-sync mail/drives?",
+        "instruction": "Preventive Tip: standardize OneDrive folder redirection and profile via management.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "whoami"
+        ]
+      }
+    },
+    "commands": [
+      "whoami",
+      "Get-ChildItem C:\\Users"
+    ],
+    "expected_output": "Fresh profile loads; user data restored.",
+    "tags": [
+      "profile",
+      "temporary",
+      "corruption",
+      "windows"
+    ]
+  },
+  {
+    "id": "OS-009",
+    "category": "Windows OS \u0026 Boot",
+    "symptom": "High CPU / RAM Usage (Leak)",
+    "severity": "P2-High",
+    "keywords": [
+      "high cpu",
+      "100% cpu",
+      "ram leak",
+      "memory leak",
+      "slow computer",
+      "high memory usage",
+      "processor 100"
+    ],
+    "step1_intake": [
+      "Check WHICH process is high - system, an app, or svchost.",
+      "Note if it grows over time (leak) or spikes under load.",
+      "Safety: don't kill the System process; identify the true culprit."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the culprit process, the leak trigger, and the fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Memory usage still climbs after restarts - escalate to Tier-2 for driver/service leak analysis (PoolMon / WPA).",
+        "next": "DONE",
+        "commands": [
+          "Get-Counter '\\Process(*)\\% Processor Time'"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "End the specific runaway app/process and check whether it re-spawns (a service will restart it).",
+        "next": "V1",
+        "commands": [
+          "taskkill /F /IM outlook.exe"
+        ],
+        "expected_output": "Process terminated; CPU returns to idle."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reboot the machine to release leaked handle/memory, then monitor whether memory climbs again.",
+        "next": "V1"
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Clean boot to isolate a third-party service/driver hogging resources.",
+        "next": "V1",
+        "commands": [
+          "msconfig"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is one application (e.g. Outlook, Chrome, an indexing service) or a system process consuming 100%?",
+        "instruction": "'System' or 'ntoskrnl' = driver/leak. A named app = app or add-in.",
+        "yes": "N2",
+        "no": "F1",
+        "commands": [
+          "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the high usage persistent after a reboot, or does it spike only under a specific workload?",
+        "instruction": "Persistent + grows = leak/driver. Workload-spike = normal for heavy apps.",
+        "yes": "F3",
+        "no": "F2"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is CPU/RAM back to normal idle and does the user no longer experience freezing?",
+        "instruction": "Preventive Tip: cap background apps, update drivers, schedule reboots.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5"
+        ]
+      }
+    },
+    "commands": [
+      "Get-Process | Sort-Object -Descending CPU | Select -First 8",
+      "tasklist /m"
+    ],
+    "expected_output": "Idle CPU reasonable; no single process constantly pegged.",
+    "tags": [
+      "cpu",
+      "memory",
+      "leak",
+      "slow",
+      "high usage"
+    ]
+  },
+  {
+    "id": "LNX-001",
+    "category": "Linux \u0026 Server Admin",
+    "symptom": "Disk Full / Inode Exhaustion",
+    "severity": "P1-Critical",
+    "keywords": [
+      "disk full",
+      "no space left",
+      "df -h",
+      "inode",
+      "filesystem full",
+      "enospc",
+      "write error"
+    ],
+    "step1_intake": [
+      "Run df to confirm space OR inode exhaustion (a full disk is not always full space).",
+      "Identify which mount is full and what is growing.",
+      "Safety: never delete inside the running process's active open files without checking."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Log space reclaimed, growth driver, and the alert/monitoring added.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Disk degrading or root mount full blocking services - escalate to Storage/Server admin.",
+        "next": "DONE",
+        "commands": [
+          "df -h"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Identify large files/dirs with du and purge or archive the true culprits.",
+        "next": "V1",
+        "commands": [
+          "du -ahx /var | sort -rh | head -20"
+        ],
+        "expected_output": "Top large files/directories listed for action."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Find empty/over-numerous inode-heavy directories (e.g. mail spool, /tmp) and remove or rotate them.",
+        "next": "V1",
+        "commands": [
+          "df -i",
+          "find /var/spool -type f | wc -l"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is it space exhaustion (df -h at 100%) or inode exhaustion (df -i at 100%)?",
+        "instruction": "df -h 100% = delete files. df -i 100% = too many small files, not size.",
+        "yes": "N3",
+        "no": "F2",
+        "commands": [
+          "df -h",
+          "df -i"
+        ],
+        "expected_output": "Shows % used and % inodes per mount."
+      },
+      "N2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Free space held by deleted-but-open files - restart the service that holds them.",
+        "next": "V1",
+        "commands": [
+          "lsof +L1"
+        ],
+        "expected_output": "Lists processes holding deleted file handles."
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is a process holding deleted files (lsof +L1), keeping the space allocated?",
+        "instruction": "Deleting the file doesn't free space if the process still holds the inode.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is the affected mount below 80% and running services functional?",
+        "instruction": "Preventive Tip: add logrotate, alarms, and archive old logs.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "df -h",
+          "df -i"
+        ]
+      }
+    },
+    "commands": [
+      "df -h",
+      "df -i",
+      "du -ahx /var | sort -rh | head -20",
+      "lsof +L1"
+    ],
+    "expected_output": "Free space/inodes available; no service write errors.",
+    "tags": [
+      "disk",
+      "inode",
+      "df",
+      "filesystem",
+      "enospc"
+    ]
+  },
+  {
+    "id": "LNX-002",
+    "category": "Linux \u0026 Server Admin",
+    "symptom": "systemd Service Crash Loop (fail-restart)",
+    "severity": "P2-High",
+    "keywords": [
+      "systemd",
+      "service crash",
+      "restart loop",
+      "failed to start",
+      "systemctl",
+      "exit status",
+      "unit failed"
+    ],
+    "step1_intake": [
+      "Run systemctl status to see the failed unit and recent journal lines.",
+      "Note how it fails - immediately, after a runtime, or after a config change.",
+      "Safety: get the current status before restarting to avoid losing the failure state."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document root cause, fix, and that the service stays up.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Service depends on external resources still failing - escalate to the owning team/service admin.",
+        "next": "DONE",
+        "commands": [
+          "systemctl status httpd"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the config/syntax that the service rejects, then reload and restart cleanly.",
+        "next": "V1",
+        "commands": [
+          "nginx -t",
+          "systemctl daemon-reload",
+          "systemctl restart nginx"
+        ],
+        "expected_output": "Config test OK; service active/running."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Stop the dependency, verify/start required services+ports, then restart the target.",
+        "next": "V1",
+        "commands": [
+          "systemctl enable --now mariadb",
+          "systemctl restart httpd"
+        ],
+        "expected_output": "Dependency active; target stays running."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does the service fail immediately on start (bad config) or crash after some runtime?",
+        "instruction": "Immediate = config/permission. After runtime = resource/memory crash.",
+        "yes": "N2",
+        "no": "N3",
+        "commands": [
+          "systemctl status nginx",
+          "journalctl -u nginx -n 50"
+        ],
+        "expected_output": "Shows failed state and last log lines."
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the failure due to a config syntax error or a missing dependency (port/service down)?",
+        "instruction": "'Parse error' = config. 'Address already in use' or db down = dependency.",
+        "yes": "F1",
+        "no": "F2"
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is it running out of memory / a segfault after uptime?",
+        "instruction": "OOM/segfault after running = resource leak; check memory and logs.",
+        "yes": "ESC",
+        "no": "F2",
+        "commands": [
+          "journalctl -p err -b"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the service now stay 'active (running)' for at least 10 minutes without restarts?",
+        "instruction": "Preventive Tip: set proper Restart= and watchdog limits; monitor with unit checks.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "systemctl is-active nginx"
+        ]
+      }
+    },
+    "commands": [
+      "systemctl status \u003csvc\u003e",
+      "systemctl restart \u003csvc\u003e",
+      "journalctl -u \u003csvc\u003e -n 100"
+    ],
+    "expected_output": "Unit is active/running; journal shows clean start.",
+    "tags": [
+      "systemd",
+      "systemctl",
+      "crash loop",
+      "service"
+    ]
+  },
+  {
+    "id": "LNX-003",
+    "category": "Linux \u0026 Server Admin",
+    "symptom": "SSH Permission Denied (publickey) Failure",
+    "severity": "P3-Normal",
+    "keywords": [
+      "ssh",
+      "permission denied",
+      "publickey",
+      "connection refused",
+      "ssh key",
+      "no supported authentication",
+      "bad owner permissions"
+    ],
+    "step1_intake": [
+      "Check whether it's server-side (Permissions denied (publickey)) vs auth method.",
+      "Verify the key paths match what AuthorizedKeysFile expects.",
+      "Safety: do not weaken permissions; fix ownership correctly."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the auth fix, key path, and permissions corrected.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Key still rejected across known-good configs - escalate to systems admin to enable server-side debug.",
+        "next": "DONE",
+        "commands": [
+          "sshd -T"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the SSH error - set correct permissions/ownership on home and .ssh, and put the public key in authorized_keys.",
+        "next": "V1",
+        "commands": [
+          "chmod 700 ~/.ssh",
+          "chmod 600 ~/.ssh/authorized_keys",
+          "chown user:user -R ~/.ssh"
+        ],
+        "expected_output": "Permissions corrected to recommended values."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Which exact error do you see: 'Permission denied (publickey)' vs 'Connection refused' vs 'No supported auth methods'?",
+        "instruction": "publickey = key/side config. Connection refused = sshd down. No methods = auth disabled.",
+        "yes": "N3",
+        "no": "F1",
+        "commands": [
+          "ssh -v user@host"
+        ],
+        "expected_output": "Stated the SSH negotiation phase at failure."
+      },
+      "N2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix sshd config or target - check that pubkey auth is enabled and the user shell/home are valid.",
+        "next": "V1",
+        "commands": [
+          "grep -E 'PubkeyAuthentication|AuthorizedKeysFile' /etc/ssh/sshd_config"
+        ],
+        "expected_output": "Acceptable key files and pubkey auth enabled."
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "What type of failure are you seeing?",
+        "instruction": "Match the exact symptom to the fix path.",
+        "choices": [
+          {
+            "label": "Permission denied (publickey / password)",
+            "next": "F1"
+          },
+          {
+            "label": "Connection refused / timeout (server down/firewall)",
+            "next": "N2"
+          },
+          {
+            "label": "No supported authentication methods",
+            "next": "N2"
+          }
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the user now SSH in with key or password successfully?",
+        "instruction": "Preventive Tip: use keys, correct ownership, disable root/password where policy allows.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "ssh -o BatchMode=yes user@host echo ok"
+        ],
+        "expected_output": "'ok' returned over SSH."
+      }
+    },
+    "commands": [
+      "ssh -v user@host",
+      "ssh-add -l",
+      "grep -E 'PubkeyAuthentication|AuthorizedKeysFile' /etc/ssh/sshd_config"
+    ],
+    "expected_output": "Authenticated successfully over SSH.",
+    "tags": [
+      "ssh",
+      "publickey",
+      "permission",
+      "key"
+    ]
+  },
+  {
+    "id": "LNX-004",
+    "category": "Linux \u0026 Server Admin",
+    "symptom": "Docker Container Networking Probe",
+    "severity": "P3-Normal",
+    "keywords": [
+      "docker",
+      "container",
+      "bridge",
+      "network",
+      "can't reach container",
+      "no internet in container",
+      "docker0"
+    ],
+    "step1_intake": [
+      "Ask: Can the container reach the host/its neighbors, and does it have internet?",
+      "Check the container's network mode and published ports.",
+      "Note whether this is a DNS-inside-container issue vs route/network."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the network mode, DNS, and port mapping fixed.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Container network still fails after bridge/DNS fixes - escalate to Container platform admin.",
+        "next": "DONE",
+        "commands": [
+          "docker network inspect bridge"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix host networking, iptables, or the firewall rules, then recreate the container with correct published ports.",
+        "next": "V1",
+        "commands": [
+          "docker run -d -p 8080:80 nginx",
+          "iptables -L -n"
+        ],
+        "expected_output": "Container runs with port published and reachable."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix container DNS - restart the docker daemon, reset iptables, or set custom --dns, and test resolution inside.",
+        "next": "V1",
+        "commands": [
+          "docker run --rm busybox nslookup google.com"
+        ],
+        "expected_output": "nslookup resolves inside the container."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the problem that the container cannot reach the internet, or that host/clients cannot reach the published container port?",
+        "instruction": "No-internet-in-container = docker DNS/iptables. Host can't reach port = -p mapping/firewall.",
+        "yes": "N2",
+        "no": "F1",
+        "commands": [
+          "docker exec \u003cc\u003e curl -sI http://google.com"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Does name resolution work inside the container (nslookup), or does it fail with DNS timeouts?",
+        "instruction": "DNS timeouts inside containers are a classic docker0/DNS setting issue.",
+        "yes": "V1",
+        "no": "F2",
+        "commands": [
+          "docker exec \u003cc\u003e nslookup google.com"
+        ],
+        "expected_output": "Container resolves DNS."
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the container reach the internet *and* are published ports reachable from the host?",
+        "instruction": "Preventive Tip: pin DNS, keep published ports intentional, and document network mode.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "curl -sI localhost:8080"
+        ]
+      }
+    },
+    "commands": [
+      "docker network inspect bridge",
+      "docker run --rm busybox nslookup google.com",
+      "docker ps"
+    ],
+    "expected_output": "Container resolves and is reachable over the expected ports.",
+    "tags": [
+      "docker",
+      "container",
+      "network",
+      "bridge"
+    ]
+  },
+  {
+    "id": "LNX-005",
+    "category": "Linux \u0026 Server Admin",
+    "symptom": "High Load Average (load \u003e cores)",
+    "severity": "P2-High",
+    "keywords": [
+      "load average",
+      "high load",
+      "uptime",
+      "top load",
+      "server slow",
+      "1-minute load",
+      "cpu steal"
+    ],
+    "step1_intake": [
+      "Confirm the load vs the number of cores - load 10 on 8 cores is overloaded.",
+      "Check whether it's CPU-bound, I/O-bound (DISK wait), or VM 'steal' time.",
+      "Identify the top consumers before acting."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the cause class (CPU/IO/steal), the fix, and the new baseline.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Load still pinned and caused by a workload/DB needing tuning - escalate to the owning team.",
+        "next": "DONE",
+        "commands": [
+          "top"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reduce CPU pressure: suspend/reschedule the heavy processes or move non-critical workloads to another host/vCPU.",
+        "next": "V2",
+        "commands": [
+          "ps -eo pcpu,pmem,comm --sort=-pcpu | head"
+        ],
+        "expected_output": "Top CPU consumers listed."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Address I/O saturation - boost swap, tune or move data, or add capacity with the storage team.",
+        "next": "V2",
+        "commands": [
+          "iostat -x 1 5",
+          "vmstat 1 5"
+        ],
+        "expected_output": "%util high on a busy device; %wa/io shown in vmstat."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the load high AND are the CPUs actually at 100% (CPU-bound), or are they idle while load stays high?",
+        "instruction": "Idle CPUs + high load = I/O wait or uninterruptible sleep (D-state).",
+        "yes": "F1",
+        "no": "N2",
+        "commands": [
+          "uptime",
+          "top"
+        ],
+        "expected_output": "Shows load averages and per-CPU idle%."
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the bottleneck disk I/O (high 'wa'/'iowait' in vmstat) rather than CPU?",
+        "instruction": "High iowait with idle CPU = disk/network/filesystem-bound.",
+        "yes": "F2",
+        "no": "N3",
+        "commands": [
+          "vmstat 1 5"
+        ],
+        "expected_output": "Shows high wa or high b (blocked) columns."
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is this a VM showing high CPU 'steal' / st from hypervisor contention?",
+        "instruction": "Steal time means the host is oversubscribed, not the guest.",
+        "yes": "ESC",
+        "no": "F1",
+        "commands": [
+          "top -b -n1 | grep \\%Cpu"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is the load average now near or below the core count and services responsive?",
+        "instruction": "Preventive Tip: alert on load-vs-cores and investigate D-state/io at the source.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "uptime"
+        ]
+      }
+    },
+    "commands": [
+      "uptime",
+      "top",
+      "vmstat 1 5",
+      "iostat -x 1 5"
+    ],
+    "expected_output": "Load \u003c= core count; no sustained iowait or steal.",
+    "tags": [
+      "load average",
+      "uptime",
+      "cpu",
+      "iowait",
+      "vmstat"
+    ]
+  },
+  {
+    "id": "HW-001",
+    "category": "Hardware \u0026 Power",
+    "symptom": "Computer Will Not Power On",
+    "severity": "P1-Critical",
+    "keywords": [
+      "boot",
+      "dead",
+      "power",
+      "turn on",
+      "black screen",
+      "won't start",
+      "no power"
+    ],
+    "step1_intake": [
+      "Ask user: Was there a power outage, storm, or liquid spill?",
+      "Check: Are there any fans spinning, LEDs lit, or POST beep codes?",
+      "Safety: disconnect peripherals before opening the chassis."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket complete. Copy the session log below for your records.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Suspected PSU or motherboard failure. Escalate to Hardware Bench for component testing.",
+        "next": "DONE",
+        "commands": [
+          "psensor"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reseat power cables, flip the PSU toggle ON ('I'), or move to a verified working outlet.",
+        "next": "V1"
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "System is powering on without video: check the monitor power, input source, and reseat the HDMI/DisplayPort cable.",
+        "next": "V1"
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the power cable firmly plugged into both the PC and a working wall outlet?",
+        "instruction": "Test the outlet with a lamp/monitor and check the PSU rocker switch (I).",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Display vs Power)",
+        "prompt": "Do you hear fans spinning or see motherboard/case lights when pressing power?",
+        "instruction": "Listen to the tower and check num-lock/caps-lock LEDs.",
+        "yes": "F2",
+        "no": "ESC"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the system boot cleanly to the OS login screen?",
+        "instruction": "Preventive Tip: connect the workstation to a surge protector or UPS.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "expected_output": "System powers on and boots.",
+    "tags": [
+      "power",
+      "boot",
+      "dead",
+      "psu"
+    ]
+  },
+  {
+    "id": "HW-006",
+    "category": "Hardware \u0026 Power",
+    "symptom": "POST Beep / LED Diagnostic Codes",
+    "severity": "P2-High",
+    "keywords": [
+      "beep code",
+      "post code",
+      "led blink",
+      "no display beep",
+      "bios beep",
+      "diagnostic light"
+    ],
+    "step1_intake": [
+      "Count the beeps/LED blinks accurately (beep, pause, beep beep...).",
+      "Identify the motherboard/brand to map codes.",
+      "Note whether video appears before the beep sequence."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Log the beep/LED code, mapped component, and fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Component-level hardware failure (RAM/GPU/motherboard). Escalate to Hardware Bench.",
+        "next": "DONE",
+        "commands": [
+          "memtest86+"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reseat/replace the failing memory module indicated by the code (e.g. long-beep=RAM), test one stick at a time.",
+        "next": "V1"
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Clear CMOS by removing the battery/jumper, then retest the POST sequence.",
+        "next": "V1"
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reseat the video card and its power connectors; test with integrated graphics if available.",
+        "next": "V1"
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "What is the beep/LED pattern (e.g. 2 short, long-short-long, number of LED blinks)?",
+        "instruction": "Map the code to the motherboard manual; a single short beep is often OK.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Which POST indication are you seeing?",
+        "instruction": "Different beep patterns indicate specific failed components.",
+        "choices": [
+          {
+            "label": "Memory fault (long beeps / repeating)",
+            "next": "F1"
+          },
+          {
+            "label": "Video adapter fault",
+            "next": "F3"
+          },
+          {
+            "label": "CMOS/battery issue (short beeps)",
+            "next": "F2"
+          },
+          {
+            "label": "No beep, fans spin, no video",
+            "next": "F3"
+          }
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the system now POST and boot to the OS/lock screen?",
+        "instruction": "Preventive Tip: keep the board manual handy; test RAM before replacing boards.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "systeminfo"
+        ]
+      }
+    },
+    "commands": [
+      "memtest86+"
+    ],
+    "expected_output": "POST completes; no beep/LED error codes.",
+    "tags": [
+      "beep",
+      "post",
+      "led",
+      "bios",
+      "hardware"
+    ]
+  },
+  {
+    "id": "HW-007",
+    "category": "Hardware \u0026 Power",
+    "symptom": "Thermal Throttling / Slowdown Under Load",
+    "severity": "P2-High",
+    "keywords": [
+      "thermal throttling",
+      "throttle",
+      "cpu temps",
+      "downclock",
+      "ltc slowing",
+      "performance drops under load"
+    ],
+    "step1_intake": [
+      "Capture CPU temperature and clock speed during a load to confirm throttling.",
+      "Check elapsed timing: it throttles after a minute+ of load = thermal, immediately = power limit.",
+      "Note the cooling solution, age, and any dust build-up."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document baseline temps/clocks and the cooling fix applied.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Prolonged thermals despite cleaning and airflow - escalate to Hardware Bench for repaste/cooler replacement.",
+        "next": "DONE",
+        "commands": [
+          "sensors"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Improve cooling: clean vents, re-apply thermal paste for an old unit, or upgrade the cooler.",
+        "next": "V1",
+        "commands": [
+          "sensors"
+        ],
+        "expected_output": "Temps drop below throttle point under load."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Undo recent overclocking or fix a broken fan curve, and run a warm-up + load test to confirm clocks hold.",
+        "next": "V1",
+        "commands": [
+          "sensors"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "During a stress test, does the CPU clock drop sharply once temps pass ~95C (throttle)?",
+        "instruction": "Check via sensors/hwinfo while running a load.",
+        "yes": "N2",
+        "no": "F2",
+        "commands": [
+          "stress --cpu 4"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Are the fans spinning fast but temps still high (dried paste / dust / blocked heatsink)?",
+        "instruction": "Fast fans + high temp = heat not being transferred/exhausted.",
+        "yes": "F1",
+        "no": "F2",
+        "commands": [
+          "sensors"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the CPU now maintain a high clock under sustained load without throttling?",
+        "instruction": "Preventive Tip: schedule annual cleaning and baseline temps.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "sensors"
+        ]
+      }
+    },
+    "commands": [
+      "sensors",
+      "stress --cpu 4"
+    ],
+    "expected_output": "Sustained load holds max clocks; temps \u003c throttle point.",
+    "tags": [
+      "thermal",
+      "throttle",
+      "cpu temp",
+      "sensors"
+    ]
+  },
+  {
+    "id": "HW-008",
+    "category": "Hardware \u0026 Power",
+    "symptom": "NVMe / SSD Not Detected",
+    "severity": "P1-Critical",
+    "keywords": [
+      "nvme",
+      "ssd",
+      "not detected",
+      "drive missing",
+      "no boot device",
+      "disk not found",
+      "storage not seen"
+    ],
+    "step1_intake": [
+      "Check whether the drive is absent from BIOS/UEFI, Disk Management, or Device Manager.",
+      "Ask if the drive is new, was just installed, or stopped being seen after a move/update.",
+      "Safety: do not format; the goal is detection and data preservation."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the detection cause, reseat/BIOS fix, and data visibility.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Drive controllers/VRM or the drive itself failing - escalate to Hardware Bench before data loss.",
+        "next": "DONE",
+        "commands": [
+          "smartctl -a /dev/nvme0"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reseat the NVMe/SSD in its slot and re-seat the SATA data+power cables.",
+        "next": "V2",
+        "commands": [
+          "smartctl -a /dev/nvme0"
+        ],
+        "expected_output": "smartctl returns drive health and info."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Enable the controller in BIOS/UEFI (NVMe/Disk enabled), load defaults, or update the firmware.",
+        "next": "V2",
+        "commands": [
+          "smartctl --scan"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the drive completely absent from BIOS, or visible in BIOS but not in Windows Disk Management?",
+        "instruction": "Not in BIOS = slot/cable/BIOS/controller. In BIOS only = driver/port config.",
+        "yes": "N2",
+        "no": "F2",
+        "commands": [
+          "smartctl --scan"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Was this drive just installed or did a previously-working drive go missing?",
+        "instruction": "New install = slot/BIOS/controller. Working-then-missing = cable/drive/update.",
+        "yes": "F2",
+        "no": "F1"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the drive now appear in BIOS and the OS, and is data accessible?",
+        "instruction": "Preventive Tip: keep firmware current and back up critical data.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "smartctl -a /dev/nvme0"
+        ]
+      }
+    },
+    "commands": [
+      "smartctl --scan",
+      "smartctl -a /dev/nvme0"
+    ],
+    "expected_output": "Drive detected and reported healthy.",
+    "tags": [
+      "nvme",
+      "ssd",
+      "detect",
+      "storage",
+      "smart"
+    ]
+  },
+  {
+    "id": "HW-009",
+    "category": "Hardware \u0026 Power",
+    "symptom": "Docking Station / Dual Monitor Failure",
+    "severity": "P2-High",
+    "keywords": [
+      "docking station",
+      "dock",
+      "dual monitor",
+      "external monitor not working",
+      "dock usb not working",
+      "laptop no display on dock"
+    ],
+    "step1_intake": [
+      "Confirm which functions fail: video, USB, network, or charging through the dock.",
+      "Ask if it worked and what changed (dock update, OS update, cable, port).",
+      "Note the dock brand - many need vendor drivers/utilities."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the failed function, the dock/driver fix, and monitor verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Dock still fails across cables/ports - escalate to Hardware Bench to test with another dock/unit.",
+        "next": "DONE",
+        "commands": [
+          "Get-PnpDevice"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Update or reinstall the dock's drivers/utility (and chipset), then reseat USB-C and test again.",
+        "next": "V2",
+        "commands": [
+          "Get-PnpDevice | Where {$_.Status -eq 'ERROR'}"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reseat the dock cable/connector, try another USB-C/Thunderbolt port, and update dock firmware.",
+        "next": "V3"
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does the laptop log in and show video on the built-in screen while the docked monitors show nothing?",
+        "instruction": "Internal OK + dock failures = dock/driver/cable. Internal also fails = docking video path.",
+        "yes": "N2",
+        "no": "F2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Which dock function is failing?",
+        "instruction": "Isolate the subsystem to pick the right fix.",
+        "choices": [
+          {
+            "label": "External video (monitor) not detected",
+            "next": "F1"
+          },
+          {
+            "label": "USB peripherals through the dock dead",
+            "next": "F1"
+          },
+          {
+            "label": "Ethernet/network through dock dead",
+            "next": "F1"
+          },
+          {
+            "label": "Everything fails on the dock",
+            "next": "F2"
+          }
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "action": "Success - reconfigure the display driver for the correct multi-monitor layout.",
+        "next": "DONE",
+        "commands": [
+          "DisplaySwitch.exe /extend"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Are all external monitors/USB/network through the dock working now?",
+        "instruction": "Preventive Tip: keep dock firmware and graphic drivers in sync.",
+        "yes": "V1",
+        "no": "ESC"
+      },
+      "V3": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "After reseating the dock, does everything function through it?",
+        "instruction": "Preventive Tip: use the dock's native cable and keep connectors clean.",
+        "yes": "V2",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "DisplaySwitch.exe /extend",
+      "Get-PnpDevice"
+    ],
+    "expected_output": "Dock functions and dual monitors display correctly.",
+    "tags": [
+      "dock",
+      "dual monitor",
+      "displaylink",
+      "thunderbolt"
+    ]
+  },
+  {
+    "id": "HW-010",
+    "category": "Hardware \u0026 Power",
+    "symptom": "Battery Swelling / Charging Fault",
+    "severity": "P1-Critical",
+    "keywords": [
+      "battery swelling",
+      "swollen battery",
+      "not charging",
+      "battery 0%",
+      "plugged in not charging",
+      "battery health",
+      "touchpad popping"
+    ],
+    "step1_intake": [
+      "SAFETY FIRST: A swollen battery is a fire hazard - do NOT open or continue charging.",
+      "Ask if the chassis is bulging, the trackpad lifts, or the battery shows 0%/plugged-in-not-charging.",
+      "Inform that a swollen battery must be replaced by qualified staff, not reused."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document that the device/battery was safely retired and replaced.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Swollen battery confirmed - this is a FIRE-SAFETY escalation. Cease charging, isolate the device, and schedule a certified battery replacement.",
+        "next": "DONE",
+        "commands": [
+          "powercfg /batteryreport"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reset the charging/power states: unplug, drain threshold, or power-cycle to clear a stuck 'not charging' state.",
+        "next": "V1",
+        "commands": [
+          "powercfg /batteryreport"
+        ],
+        "expected_output": "Battery report shows design vs full capacity."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious, SAFETY)",
+        "prompt": "Is the battery PHYSICALLY swollen (bulging case, lifted trackpad) or just reporting a charging fault?",
+        "instruction": "Physical swelling = immediate fire-safety escalation. Only report software fault proceeds.",
+        "yes": "N3",
+        "no": "F1"
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the visible physical anomaly only a charging/software fault with no case swelling?",
+        "instruction": "Re-read: if any swelling/bulge exists, it must go to battery replacement, not software.",
+        "yes": "ESC",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the battery charge to 100% and report healthy design capacity?",
+        "instruction": "Preventive Tip: calibrated charge; never leave a 3+yr battery at 100% continuously.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "powercfg /batteryreport"
+        ]
+      }
+    },
+    "commands": [
+      "powercfg /batteryreport",
+      "Get-BatteryCapacity"
+    ],
+    "expected_output": "Battery charges normally with reasonable capacity.",
+    "tags": [
+      "battery",
+      "swelling",
+      "charging",
+      "power"
+    ]
+  },
+  {
+    "id": "AD-001",
+    "category": "Active Directory \u0026 Identity",
+    "symptom": "Account Lockout Storm",
+    "severity": "P1-Critical",
+    "keywords": [
+      "lockout",
+      "account locked",
+      "bad password",
+      "lockout storm",
+      "4740",
+      "locked out everywhere"
+    ],
+    "step1_intake": [
+      "Confirm the user cannot log in anywhere and that lockouts recur rapidly.",
+      "Identify the source: stale credentials on a device, service, or phone.",
+      "Gather the DC that logged event 4740 for the account."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Unlock granted and the recurrence source identified and fixed.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Lockout source evades identification - escalate to Tier-2/Domain admin for an AD lockout trace (NETLOGON audit).",
+        "next": "DONE",
+        "commands": [
+          "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4740}"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Unlock the account by clearing all bad password counts on the DC that holds the lockout.",
+        "next": "V2",
+        "commands": [
+          "unlock-ADAccount -Identity jdoe",
+          "Get-ADUser jdoe -Properties LockedOut,LockoutTime"
+        ],
+        "expected_output": "Account unlocked; LockedOut = False."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Remove/fix all stale stored credentials (phones, Wi-Fi, mapped drives, scheduled tasks, browser password saves) that keep trying the old password.",
+        "next": "V1",
+        "commands": [
+          "Klist"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the user typing the correct password, and does the lock recur even when they do?",
+        "instruction": "Recurring despite correct entry = stale automation/device, not the user.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Are there other devices/services (phone mail, VPN, a service account script) configured with the user's old password?",
+        "instruction": "Each stale credential fires repeated bad-password attempts.",
+        "yes": "F2",
+        "no": "N3"
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is a service/batch job using an embedded password for this (now standard-user) account?",
+        "instruction": "Check 4740s grouped by caller computer to find the source.",
+        "yes": "F2",
+        "no": "ESC",
+        "commands": [
+          "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4740}"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "action": "Success - update saved passwords everywhere and document a password-store inventory.",
+        "next": "V2"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the user log in everywhere and does the lockout NOT recur within 15 minutes?",
+        "instruction": "Preventive Tip: update all saved credentials after any password reset.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4740}",
+      "unlock-ADAccount -Identity \u003cuser\u003e"
+    ],
+    "expected_output": "Account stays unlocked; 4740 events stop.",
+    "tags": [
+      "lockout",
+      "ad",
+      "4740",
+      "bad password"
+    ]
+  },
+  {
+    "id": "AD-002",
+    "category": "Active Directory \u0026 Identity",
+    "symptom": "Kerberos / Time Drift Auth Failure",
+    "severity": "P2-High",
+    "keywords": [
+      "kerberos",
+      "time drift",
+      "clock skew",
+      "kdc",
+      "cannot logon kerberos",
+      "krb_ap_err_skew",
+      "authentication failed clock"
+    ],
+    "step1_intake": [
+      "Confirm the error is clock-skew/Kerberos related (KRB_AP_ERR_SKEW, 'time between client and server too great').",
+      "Compare the workstation clock to the DC's time via w32tm.",
+      "Note the allowed skew (usually 5 min default)."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Time now synced to the domain and auth succeeds.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "DC time source itself failing - escalate to Domain admin to fix the PDC time source.",
+        "next": "DONE",
+        "commands": [
+          "w32tm /query /status"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Force the client to sync time from the DC and reseat the Kerberos ticket cache.",
+        "next": "V1",
+        "commands": [
+          "w32tm /resync",
+          "klist purge"
+        ],
+        "expected_output": "Clock within 5 minutes of DC; tickets reissued."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the workstation clock off by more than 5 minutes from the domain controller?",
+        "instruction": "Default Kerberos tolerance is 5 minutes.",
+        "yes": "F1",
+        "no": "V1",
+        "commands": [
+          "w32tm /stripchart /computer:\u003cDC\u003e /samples:5"
+        ],
+        "expected_output": "Shows offset between client and DC in milliseconds/GMT."
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can Kerberos-authenticated resources (network shares, Exchange, web auth) now load after time sync?",
+        "instruction": "Preventive Tip: enforce domain time sync; keep clients pointed at the PDC emulator.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "klist"
+        ]
+      }
+    },
+    "commands": [
+      "w32tm /resync",
+      "w32tm /stripchart /computer:\u003cDC\u003e /samples:5",
+      "klist purge"
+    ],
+    "expected_output": "Clock synced; Kerberos tickets issued without skew error.",
+    "tags": [
+      "kerberos",
+      "time",
+      "clock skew",
+      "ad",
+      "auth"
+    ]
+  },
+  {
+    "id": "AD-003",
+    "category": "Active Directory \u0026 Identity",
+    "symptom": "MFA Token Out of Sync",
+    "severity": "P3-Normal",
+    "keywords": [
+      "mfa",
+      "token",
+      "authenticator",
+      "code not working",
+      "two factor",
+      "otp",
+      "expired code"
+    ],
+    "step1_intake": [
+      "Ask which MFA method (Authenticator app, OTP token, hardware key) and whether the code always fails or just the first attempt.",
+      "Check that the user's device time is correct (TOTP is time-based).",
+      "Note whether they can use an alternate method (phone call/SMS/backup code) to get in."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the token re-sync, alternate access, or device-time fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Token is attribute-locked by risk policy - escalate to Identity/O365 admin to reset MFA state.",
+        "next": "DONE",
+        "commands": [
+          "Get-MsolUser -UserPrincipalName \u003cuser\u003e | fl StrongAuthenticationMethods"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Correct the device/phone clock and enable automatic time; then regenerate the TOTP and re-attach.",
+        "next": "V2",
+        "commands": [
+          "Get-Date"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the phone/computer's clock correct to within a minute (TOTP codes change every 30 seconds)?",
+        "instruction": "TOTP drift is the #1 cause of 'code not working'.",
+        "yes": "F1",
+        "no": "N2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Can the user get in with an alternate method (phone call, SMS, backup code) to prove the account is OK?",
+        "instruction": "If alternate auth works, the issue is the token/device time, not the account.",
+        "yes": "F1",
+        "no": "ESC"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does a newly refreshed code now get accepted, and is the user signed in?",
+        "instruction": "Preventive Tip: enable backup codes and keep device time synced.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-Date",
+      "Get-AuthenticationMethod"
+    ],
+    "expected_output": "Fresh TOTP code accepted; user authenticates.",
+    "tags": [
+      "mfa",
+      "otp",
+      "token",
+      "two factor",
+      "authenticator"
+    ]
+  },
+  {
+    "id": "AD-004",
+    "category": "Active Directory \u0026 Identity",
+    "symptom": "Group Policy Not Applying",
+    "severity": "P2-High",
+    "keywords": [
+      "gpo",
+      "group policy",
+      "gpupdate",
+      "policy not applying",
+      "gpresult",
+      "resultant set",
+      "policy stuck"
+    ],
+    "step1_intake": [
+      "Identify which GPO/registry setting is not applying and to which machine/user.",
+      "Confirm the user/machine is in the correct OU and that the GPO is linked + scope-filtered to them.",
+      "Run gpresult to see the applied and denied policies."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Log the GPO block/filter cause and the blg/inheritance fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Policy replication or AD DS issue - escalate to Tier2/Domain admin to verify GPO versioning across DCs.",
+        "next": "DONE",
+        "commands": [
+          "Get-GPOReport -Name '*' -ReportType XML"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the blocking: remove the block-inheritance link, re-add the correct security filtering (Authenticated Users), and ensure the target is in the right OU.",
+        "next": "V1",
+        "commands": [
+          "gpupdate /force"
+        ],
+        "expected_output": "gpresult now shows the GPO as Applied."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Resolve replication/delay: force replication, verify the GPO version matches all DCs, then re-evaluate.",
+        "next": "V1",
+        "commands": [
+          "repadmin /replsummary"
+        ],
+        "expected_output": "Replication health OK; policy synced."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the user/computer in an OU that has Block Inheritance enabled, or is a higher-priority GPO overriding the setting?",
+        "instruction": "Block inheritance and settings precedence (LSDOU) are the top causes.",
+        "yes": "V1",
+        "no": "N2",
+        "commands": [
+          "gpresult /r"
+        ],
+        "expected_output": "Lists applied GPOs and their precedence."
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Does gpresult show the GPO as 'not applied' because of security filtering, or is it a replication delay?",
+        "instruction": "Security filtering (missing Authenticated Users) denies even Linked GPOs.",
+        "yes": "F1",
+        "no": "F2",
+        "commands": [
+          "gpresult /r",
+          "repadmin /replsummary"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "After gpupdate, does gpresult now show the policy as applied and take effect?",
+        "instruction": "Preventive Tip: document GPO precedence and keep links at the correct OU scope.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "gpresult /r"
+        ]
+      }
+    },
+    "commands": [
+      "gpresult /r",
+      "gpupdate /force",
+      "repadmin /replsummary"
+    ],
+    "expected_output": "Desired GPO appears as Applied in gpresult.",
+    "tags": [
+      "gpo",
+      "group policy",
+      "gpupdate",
+      "gpresult",
+      "ou"
+    ]
+  },
+  {
+    "id": "AD-005",
+    "category": "Active Directory \u0026 Identity",
+    "symptom": "Expired / Disabled Service Account",
+    "severity": "P2-High",
+    "keywords": [
+      "service account",
+      "service failed logon",
+      "account expired",
+      "password never",
+      "svc account",
+      "logon failure service"
+    ],
+    "step1_intake": [
+      "Confirm which application/service failed and that it maps to a designated service account.",
+      "Check the account's enabled state, password-expiry policy, and logon-hours in AD.",
+      "Note: service-account passwords often require a controlled rotation, not manual reset."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the account state corrected and re-credentialed service.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Service account password rotation policy applies - escalate to Identity admin to rotate securely and update the app's credential store.",
+        "next": "DONE",
+        "commands": [
+          "Set-ADServiceAccount"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Re-enable the account and (if policy permits) reset the service-account password, then update the consuming application's stored credential and restart its service.",
+        "next": "V2",
+        "commands": [
+          "Enable-ADAccount -Identity svc-app",
+          "Set-ADAccountPassword -Identity svc-app -Reset"
+        ],
+        "expected_output": "Account enabled with a valid, non-expired password."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does AD show the service account as Disabled or with an Account Expires date already passed?",
+        "instruction": "Disabled or past-expiry = enable / extend end date.",
+        "yes": "F1",
+        "no": "N2",
+        "commands": [
+          "Get-ADUser svc-app -Properties AccountExpirationDate,Enabled"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is this a regular user account used as a service account, or is it a Managed Service Account (MSA/gMSA)?",
+        "instruction": "MSA handles password rotation; a plain account needs a controlled reset.",
+        "yes": "F1",
+        "no": "ESC",
+        "commands": [
+          "Get-ADServiceAccount -Filter *"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the consuming service now start and authenticate against the directory with the corrected account?",
+        "instruction": "Preventive Tip: use gMSAs and an automated rotation schedule for service accounts.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-ADUser svc-app -Properties *"
+    ],
+    "expected_output": "Service account enabled, valid password, service starts.",
+    "tags": [
+      "service account",
+      "ad",
+      "expired",
+      "gmsa"
+    ]
+  },
+  {
+    "id": "SEC-001",
+    "category": "Security \u0026 Incident Triage",
+    "symptom": "Phishing Link Clicked",
+    "severity": "P2-High",
+    "keywords": [
+      "phishing",
+      "clicked link",
+      "suspicious email",
+      "entered password",
+      "credential phishing",
+      "fake login"
+    ],
+    "step1_intake": [
+      "Determine whether they merely clicked, or also entered credentials/downloaded a file.",
+      "Disable network if ransomware behavior is present; preserve evidence.",
+      "Escalate as a security incident if credentials were entered."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the phishing event, user action, and remediation (password reset, education).",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Credentials were entered on the phishing page - escalate to Security team for a forced password reset and token/session revoke.",
+        "next": "DONE",
+        "commands": [
+          "Get-AuditLogSignInEvents"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Open the link in a sandboxed/isolated context or just analyze the URL, do not enter anything; scan the device with AV and remove malicious add-ons.",
+        "next": "V1",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Did the user only click the link, or did they also type a password / MFA code on the phishing page?",
+        "instruction": "Any credential submission = account compromise risk.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Was any file downloaded from the phishing page, and did the Security team confirm a detection?",
+        "instruction": "A downloaded file may be malware; scan and isolate.",
+        "yes": "ESC",
+        "no": "V1",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "action": "Success - no credentials were exposed; reinforce reporting/phishing-awareness with the user.",
+        "next": "DONE"
+      }
+    },
+    "commands": [
+      "Get-MpThreatDetection"
+    ],
+    "expected_output": "No active threat; account re-secured if exposed.",
+    "tags": [
+      "phishing",
+      "credential",
+      "incident",
+      "password reset"
+    ]
+  },
+  {
+    "id": "SEC-002",
+    "category": "Security \u0026 Incident Triage",
+    "symptom": "Ransomware / Suspicious Encryption Triage",
+    "severity": "P1-Critical",
+    "keywords": [
+      "ransomware",
+      "encryption",
+      "files locked",
+      "ransom note",
+      "locked files",
+      "suspicious encryption",
+      "malware encryption"
+    ],
+    "step1_intake": [
+      "IMMEDIATELY isolate the host from the network to halt propagation.",
+      "Preserve evidence - do not reboot or delete, and DO NOT pay.",
+      "Report a suspected breach to the Security Incident Response team per policy."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the isolation, evidence handoff, and IR team actions.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Confirmed ransomware - hand evidence to Incident Response and coordinate containment at the network level (block IOC, segment).",
+        "next": "DONE",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Isolate the host (disable NIC/bluetooth/Wi-Fi) and collect a triage snapshot and logs for IR.",
+        "next": "V2",
+        "commands": [
+          "Disable-NetAdapter -Name Ethernet",
+          "Get-Process | Export-Csv processes.csv"
+        ],
+        "expected_output": "Host isolated; process/file snapshot captured."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious, SAFETY)",
+        "prompt": "Are files being renamed/encrypted with a ransom note, or is this merely suspicious AV/behavior?",
+        "instruction": "Confirmed encryption = immediate containment. Suspicion only = verify.",
+        "yes": "N3",
+        "no": "N2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Did AV flag a real detection (e.g. Ransom:* / Trojan:*) with active encryption behavior?",
+        "instruction": "A confirmed signature with encryption = escalate.",
+        "yes": "ESC",
+        "no": "V1",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "N3": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "What evidence are you seeing?",
+        "instruction": "Classify severity to choose containment path.",
+        "choices": [
+          {
+            "label": "Ransom note on screen / files locked",
+            "next": "ESC"
+          },
+          {
+            "label": "AV shows a Ransom:* detection",
+            "next": "ESC"
+          },
+          {
+            "label": "Suspicious but unconfirmed encryption",
+            "next": "F1"
+          }
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "action": "Success - no live malware and no confirmed encryption; document and increase monitoring.",
+        "next": "DONE"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Has IR confirmed containment and is data known-safe/restored from backups?",
+        "instruction": "Preventive Tip: 3-2-1 backups (offline copies), EDR on endpoints, least privilege.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-MpThreatDetection",
+      "Disable-NetAdapter -Name Ethernet"
+    ],
+    "expected_output": "Host isolated, evidence preserved, no propagation.",
+    "tags": [
+      "ransomware",
+      "encryption",
+      "incident",
+      "containment"
+    ]
+  },
+  {
+    "id": "SEC-003",
+    "category": "Security \u0026 Incident Triage",
+    "symptom": "Unauthorized Remote Access Tool",
+    "severity": "P1-Critical",
+    "keywords": [
+      "remote access",
+      "anydesk",
+      "teamviewer",
+      "unknown rdp",
+      "unexpected rmm",
+      "unauthorized access",
+      "remote control"
+    ],
+    "step1_intake": [
+      "Treat unexpected remote-access connections as a probable compromise.",
+      "Disconnect the network and preserve logs before removing tools.",
+      "Note whether an RMM/remote tool is corporate-approved in the environment."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the tool remediation, credential reset, and IR review.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Suspect tool confirmed or unexpected remote session observed - escalate to Security IR immediately for a full host and account review.",
+        "next": "DONE",
+        "commands": [
+          "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624}"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Uninstall the unauthorized tool (remove it from startup) and check/revoke any remote-access agents the org does not approve.",
+        "next": "V2",
+        "commands": [
+          "Get-Package *teamviewer* | Uninstall-Package",
+          "Get-CimInstance Win32_Service | Where {$_.DisplayName -match 'remote'}"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the remote-access tool present WITHOUT corporate authorization, or is an active remote session running?",
+        "instruction": "Presence alone = quarantine. Active session = assume compromise.",
+        "yes": "ESC",
+        "no": "N2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Was the tool installed by the user (allowed download) or did it appear without their action?",
+        "instruction": "If unattended install or unknown origin = escalate; if user-installed then remove and educate.",
+        "yes": "F1",
+        "no": "N3"
+      },
+      "N3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Block the tool's ports/domains at the firewall/EDR and run a full scan for backdoors.",
+        "next": "V2",
+        "commands": [
+          "New-NetFirewallRule -DisplayName block_ram -Direction Outbound -Action Block"
+        ],
+        "expected_output": "Rule blocks the tool; AV scan clean."
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is the tool removed and are there no active/external remote connections, with sessions revoked?",
+        "instruction": "Preventive Tip: allowlist remote-access tools, monitor outbound, enable conditional access / RDP via gateway.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-CimInstance Win32_Service | ? DisplayName -match 'remote'",
+      "Get-NetTCPConnection -State Listen"
+    ],
+    "expected_output": "No unauthorized remote tool/session remains.",
+    "tags": [
+      "remote access",
+      "teamviewer",
+      "anydesk",
+      "compromise"
+    ]
+  },
+  {
+    "id": "SEC-004",
+    "category": "Security \u0026 Incident Triage",
+    "symptom": "USB Malware Alert (AutoRun/ANYDrive)",
+    "severity": "P1-Critical",
+    "keywords": [
+      "usb malware",
+      "autorun",
+      "removable drive",
+      "bad usb",
+      "rubber ducky",
+      "usb autorun alert"
+    ],
+    "step1_intake": [
+      "Ask how the USB was received and if it was plugged into anything infected.",
+      "Isolate the machine from the network until the drive is analyzed.",
+      "Preserve the USB drive - do not open/run its contents."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the drive verdict and any remediation actions.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Malware confirmed from the USB - escalate to Security IR for endpoint containment and DRive analysis.",
+        "next": "DONE",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Disable AutoRun and scan the drive with an isolated/quarantined AV scan without executing any file.",
+        "next": "V2",
+        "commands": [
+          "Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer' -Name NoDriveTypeAutoRun -Value 0xff"
+        ],
+        "expected_output": "AutoRun disabled; drive scanned/quarantined."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Did AV/Microsoft flag the USB or did it just trigger autorun that looks suspicious?",
+        "instruction": "A true signature (e.g. Worm:AutoRun / Trojan:USB) = escalate.",
+        "yes": "N2",
+        "no": "F1",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the detection a confirmed malware signature, or an autorun/behavioral alert that needs verifying?",
+        "instruction": "Confirmed signature = escalate. Behavioral only = verify with an offline scan.",
+        "yes": "ESC",
+        "no": "F1"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is the USB cleared/quarantined and is the endpoint clean after scan + reboot?",
+        "instruction": "Preventive Tip: disable AutoRun on endpoints, restrict removable media via policy/EDR.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-MpThreatDetection"
+    ],
+    "expected_output": "Endpoint clean; USB bounded/quarantined.",
+    "tags": [
+      "usb",
+      "autorun",
+      "malware",
+      "removable"
+    ]
+  },
+  {
+    "id": "SEC-005",
+    "category": "Security \u0026 Incident Triage",
+    "symptom": "Credential Stuffing / Risk Sign-in Alert",
+    "severity": "P1-Critical",
+    "keywords": [
+      "credential stuffing",
+      "risk sign in",
+      "impossible travel",
+      "brute force",
+      "anomalous sign in",
+      "azure sign-in risk"
+    ],
+    "step1_intake": [
+      "Review the sign-in event for risk indicators (unusual location, impossible travel, new device, A1TK).",
+      "Do not just dismiss risk - verify with the user and revoke if anomalous.",
+      "Coordinate the account lock/reset sequence with Identity admin."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the risk review verdict and account remediation.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Credential stuffing / risk sign-in confirmed - escalate to Security to require re-authentication, reset, and token revocation.",
+        "next": "DONE",
+        "commands": [
+          "Get-AzureADAuditSignInLogs"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "The sign-in was the legitimate user. Keep an eye on the sign-in risk but take no lockout action; document the reasoning.",
+        "next": "DONE"
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Treat as stuffed credentials - revoke sessions, force password reset + MFA, and check for lateral movement.",
+        "next": "V2",
+        "commands": [
+          "Revoke-AzureADUserAllRefreshToken -UserId \u003cuser\u003e"
+        ],
+        "expected_output": "User sessions revoked; MFA re-prompted."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the flagged sign-in at an unusual location/time/device that the user cannot confirm?",
+        "instruction": "Impossible travel or unconfirmed device = treat as compromised.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Does the risk event show multiple failed password attempts or a successful sign-in after stuffing?",
+        "instruction": "Successful post-stuffing sign-in = confirmed compromise path.",
+        "yes": "ESC",
+        "no": "F2",
+        "commands": [
+          "Get-AzureADAuditSignInLogs"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Has the account been secured (MFA reset, password changed) and are no further risk sign-ins appearing?",
+        "instruction": "Preventive Tip: require MFA, enable risk-based conditional access, monitor sign-in logs.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-AzureADAuditSignInLogs"
+    ],
+    "expected_output": "Risk verdict documented; account secured if needed.",
+    "tags": [
+      "credential stuffing",
+      "sign-in risk",
+      "azure",
+      "impossible travel"
+    ]
+  },
+  {
+    "id": "SEC-006",
+    "category": "Security \u0026 Incident Triage",
+    "symptom": "Suspected Malware / General Triage",
+    "severity": "P2-High",
+    "keywords": [
+      "malware",
+      "virus",
+      "pop up",
+      "unwanted program",
+      "security alert",
+      "suspicious behavior"
+    ],
+    "step1_intake": [
+      "Ask if the user clicked/installed anything or is going by pop-ups alone.",
+      "Triage: isolate the network if ongoing ransomware behavior.",
+      "Preserve evidence; do not run destructive fixes first."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Record trigger, scan results, changes, and education.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Confirmed or suspected compromise - escalate to Security team with evidence preserved for IR.",
+        "next": "DONE",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "No confirmed click - run a full AV/antimalware scan and review top alerts.",
+        "next": "V1",
+        "commands": [
+          "Start-MpScan -ScanType FullScan"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Assume exposure - reset password, revoke MFA/sessions, enable re-enrollment, scan the device.",
+        "next": "V2",
+        "commands": [
+          "Revoke-AzureADUserAllRefreshToken -UserId \u003cuser\u003e"
+        ]
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Quarantine the file/email, run a full scan, remove extensions/pop-ups, review installed programs.",
+        "next": "V1",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Did the threat originate from a click/install, or is it based on pop-ups/slow behavior?",
+        "instruction": "A real click is higher risk than a guess.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Were any credentials (password/MFA) entered on an unexpected page?",
+        "instruction": "Credential submission = account compromise risk.",
+        "yes": "F2",
+        "no": "F3"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Was the scan clean and is the device behaving normally without further alerts?",
+        "instruction": "Preventive Tip: keep EP/AV current and train users to report rather than act on pop-ups.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-MpThreatDetection"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Has the account been password-reset, MFA re-enrolled, sessions revoked, and the device scanned clean?",
+        "instruction": "Preventive Tip: require MFA everywhere; monitor sign-in risk.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Start-MpScan -ScanType FullScan",
+      "Get-MpThreatDetection"
+    ],
+    "expected_output": "No live threat remains; device clean.",
+    "tags": [
+      "malware",
+      "virus",
+      "pop-up",
+      "scan"
+    ]
+  },
+  {
+    "id": "OS-005",
+    "category": "Microsoft 365 \u0026 Email",
+    "symptom": "Outlook Sync / Send-Receive Error",
+    "severity": "P3-Normal",
+    "keywords": [
+      "outlook",
+      "email",
+      "sync error",
+      "0x80040115",
+      "greyed out",
+      "not connecting",
+      "sent items stuck"
+    ],
+    "step1_intake": [
+      "Ask: does the error affect sending, receiving, or both, with the exact text?",
+      "Check whether email works in Outlook Web App as a control.",
+      "Back up any local .pst/.ost before deleting a profile."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Record the error code, client vs server cause, and the fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Persistent mailbox/server sync - escalate to M365/Mail admin with the error code + timestamp.",
+        "next": "DONE",
+        "commands": [
+          "Get-ConnectionInformation"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Client at fault - restart Outlook, run send/receive, and recreate the profile (new OST) if it persists.",
+        "next": "V1",
+        "commands": [
+          "New-OutlookProfile -Name Repair"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reconnect/authenticate the VPN or proxy that Outlook maps to, then re-sync.",
+        "next": "V1"
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Confirm the mail server/service status - if it's an outage, this is not a workstation issue.",
+        "next": "V1",
+        "commands": [
+          "Get-ServiceStatus EXO"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Does email work in a web browser (OWA/Outlook on the web) on the same network?",
+        "instruction": "Webmail works = client/OST. Webmail fails = service/network.",
+        "yes": "F1",
+        "no": "N2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is webmail failing due to a VPN/proxy, or does it work after disconnecting a VPN?",
+        "instruction": "VPN routing breaks Exchange/IMAP sync while webmail partially works.",
+        "yes": "F2",
+        "no": "F3"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the user now send AND receive from both desktop and webmail?",
+        "instruction": "Preventive Tip: keep mailbox under quota and recreate oversized OST files periodically.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-MailboxFolderStatistics -Identity \u003cuser\u003e"
+        ]
+      }
+    },
+    "commands": [
+      "Get-ConnectionInformation"
+    ],
+    "expected_output": "Outlook synchronizes and sends/receives.",
+    "tags": [
+      "outlook",
+      "ost",
+      "sync",
+      "exchange",
+      "o365"
+    ]
+  },
+  {
+    "id": "EM-001",
+    "category": "Microsoft 365 \u0026 Email",
+    "symptom": "Outlook OST Corruption",
+    "severity": "P2-High",
+    "keywords": [
+      "ost",
+      "outlook ost corrupt",
+      "outlook scanning data file",
+      "repair ost",
+      "outlook not loading",
+      "0x8004010e",
+      "can't open outlook data file"
+    ],
+    "step1_intake": [
+      "Confirm Outlook fails to open with OST corruption / 'scanning' or won't launch.",
+      "Back up the mailbox (server copy is authoritative for M365) before deleting the OST.",
+      "Note: for Exchange/M365, the OST is a cache - deleting it triggers a full re-download."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the OST rebuild and folder re-sync verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "OST rebuild doesn't fix or mailbox errors persist - escalate to M365 admin for server-side diagnostics.",
+        "next": "DONE",
+        "commands": [
+          "Get-MessageTrace"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Run the built-in Repair function (scanost.exe) / start Outlook in safe mode; if that fails, remove the .ost so Outlook rebuilds it.",
+        "next": "V1",
+        "commands": [
+          "outlook.exe /safe",
+          "scanpst.exe"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Force a full re-sync - close Outlook, rename/delete the corrupt .ost for the profile, reopen and let it re-download.",
+        "next": "V1",
+        "commands": [
+          "Get-ChildItem $env:LOCALAPPDATA\\Microsoft\\Outlook\\*.ost"
+        ],
+        "expected_output": "New .ost created; folders populate."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is Outlook failing to open with a data-file error, or is it 'scanning' the OST at every launch?",
+        "instruction": "Failure to open = corrupt OST/profile. Constant scanning = disk/perf issue.",
+        "yes": "F2",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does Outlook now open normally and synchronize all folders (Inbox, Calendar, Mail) with no scanning loop?",
+        "instruction": "Preventive Tip: keep disk space free and update Outlook to prevent recurring OST corruption.",
+        "yes": "V2",
+        "no": "ESC"
+      },
+      "V2": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Note the OST path, re-sync, and storage health.",
+        "next": "DONE"
+      }
+    },
+    "commands": [
+      "outlook.exe /safe",
+      "scanpst.exe",
+      "Get-ChildItem $env:LOCALAPPDATA\\Microsoft\\Outlook\\*.ost"
+    ],
+    "expected_output": "Fresh OST loads; Outlook fully syncs.",
+    "tags": [
+      "ost",
+      "outlook",
+      "repair",
+      "corruption",
+      "o365"
+    ]
+  },
+  {
+    "id": "EM-002",
+    "category": "Microsoft 365 \u0026 Email",
+    "symptom": "Microsoft Teams Audio / Camera Failure",
+    "severity": "P3-Normal",
+    "keywords": [
+      "teams",
+      "audio",
+      "camera",
+      "microphone",
+      "no sound teams",
+      "teams camera black",
+      "echo in teams",
+      "device not found teams"
+    ],
+    "step1_intake": [
+      "Check whether the failure is Teams-specific or affects the whole OS (WebEx meets too).",
+      "Verify the correct default device is selected in Windows sound settings and Teams.",
+      "Note driver, recent Teams/Windows updates, or a hardware switch on the device."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the device setting, driver fix, and Teams verification.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Device failing system-wide across apps - escalate to Hardware/Tier-2 for driver/device testing.",
+        "next": "DONE",
+        "commands": [
+          "Get-PnpDevice | Where {$_.Class -eq 'AudioEndpoint'}"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Set the correct default input/output device in Windows AND in Teams, grant app permission, and mute/reset the device.",
+        "next": "V1",
+        "commands": [
+          "ms-settings:privacy-microphone"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Uninstall/reinstall or update the audio/camera driver and test with the Windows recorder/camera app.",
+        "next": "V1",
+        "commands": [
+          "Get-PnpDevice -Class 'AudioEndpoint'"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does the mic/camera/audio fail in Teams only, or also in other apps (recorder, browser meets)?",
+        "instruction": "Teams-only = app setting/permission. System-wide = device/driver.",
+        "yes": "F1",
+        "no": "F2"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can the user now be heard/seen clearly in a Teams test call with the correct device selected?",
+        "instruction": "Preventive Tip: keep Teams/Windows updated; set default devices before calls.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-DefaultAudioDevice"
+        ]
+      }
+    },
+    "commands": [
+      "Get-PnpDevice -Class 'AudioEndpoint'",
+      "ms-settings:privacy-microphone"
+    ],
+    "expected_output": "Correct device selected; Teams test call audio+video OK.",
+    "tags": [
+      "teams",
+      "audio",
+      "camera",
+      "mic",
+      "meeting"
+    ]
+  },
+  {
+    "id": "EM-003",
+    "category": "Microsoft 365 \u0026 Email",
+    "symptom": "OneDrive Sync Stuck / 0x8004de40",
+    "severity": "P2-High",
+    "keywords": [
+      "onedrive",
+      "sync stuck",
+      "onedrive not syncing",
+      "0x8004de40",
+      "sync pending",
+      "one drive error",
+      "files not uploading"
+    ],
+    "step1_intake": [
+      "Identify whether OneDrive is paused, needs a file or folder to be excluded, or showing quit-and-sign-in.",
+      "Check the client version and server status.",
+      "Note the error code and whether it affects one file or the whole sync."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the stuck file/folder cause and the sync fix applied.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Sync still fails after re-auth - escalate to M365 admin to check licensed storage and service health.",
+        "next": "DONE",
+        "commands": [
+          "Get-ServiceHealth -Service ExchangeOnline"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reset the OneDrive sync: quit, clear the cached client, sign in again, and re-sync the known folders.",
+        "next": "V1",
+        "commands": [
+          "%localappdata%\\Microsoft\\OneDrive\\onedrive.exe /reset"
+        ],
+        "expected_output": "OneDrive client restored and folder sync shows green."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Rename/remove the offending file that triggers 'we can't upload' (e.g. invalid name or \u003e250GB), then re/test the folder sync.",
+        "next": "V1",
+        "commands": [
+          "Get-ChildItem ~/OneDrive -Recurse | Where {$_.Length -gt 1MB}"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is OneDrive showing a specific error (e.g. stuck on 'Processing changes' or an upload error code)?",
+        "instruction": "One-file errors = filename/type/size; whole sync stuck = client/service.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is it stuck on a specific file/folder upload, or is the entire client stuck and needs a reset?",
+        "instruction": "Single file = exclude/fix the file; whole client = reset + re-auth.",
+        "yes": "F2",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Is the sync now showing all-green status and are files downloading/uploading?",
+        "instruction": "Preventive Tip: keep OneDrive updated, respect file name/size limits, manage storage quota.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-PSSession"
+        ]
+      }
+    },
+    "commands": [
+      "%localappdata%\\Microsoft\\OneDrive\\onedrive.exe /reset"
+    ],
+    "expected_output": "OneDrive synced; no errors in tray or client.",
+    "tags": [
+      "onedrive",
+      "sync",
+      "files",
+      "o365"
+    ]
+  },
+  {
+    "id": "EM-004",
+    "category": "Microsoft 365 \u0026 Email",
+    "symptom": "Shared Mailbox Permissions / Visibility",
+    "severity": "P2-High",
+    "keywords": [
+      "shared mailbox",
+      "shared mailbox not visible",
+      "send as shared mailbox",
+      "sent items shared",
+      "can't open shared mailbox",
+      "delegate access"
+    ],
+    "step1_intake": [
+      "Confirm the user's permission type (Full Access vs Send As / Send on Behalf).",
+      "Check whether the mailbox appears in Outlook but access is denied, or doesn't appear at all.",
+      "Verify it is correctly licensed/appeared and not blocked by retention or policy."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the permission state, auto-mapping, and visibility fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Permission still not effective across Outlook/OWA - escalate to M365 admin to verify the recipient/visibility in EXO.",
+        "next": "DONE",
+        "commands": [
+          "Get-MailboxPermission shared@corp.com"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Add the shared mailbox to Outlook manually (File \u003e Account Settings) and disable auto-mapping if the block policy suppresses it.",
+        "next": "V1",
+        "commands": [
+          "Get-Mailbox shared@corp.com | Set-Mailbox -MessageCopyForSentAsEnabled $true"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Grant or fix the access level - add the user with Full Access and/or Send As, then restart Outlook.",
+        "next": "V1",
+        "commands": [
+          "Add-MailboxPermission -Identity shared@corp.com -User jdoe -AccessRights FullAccess"
+        ],
+        "expected_output": "User granted FullAccess and can open the mailbox."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does the user have Full Access but the mailbox is not auto-mapping (doesn't show in Outlook)?",
+        "instruction": "Auto-mapping is blocked for \u003e50 subscribers or by policy - add manually.",
+        "yes": "F1",
+        "no": "N2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the issue that they can't send as/on-behalf-of, or that they don't have access permission listed?",
+        "instruction": "No-permission = need Add-MailboxPermission. Can't send = need SendAs/on-behalf.",
+        "yes": "F2",
+        "no": "F1",
+        "commands": [
+          "Get-MailboxPermission shared@corp.com | fl User,AccessRights"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the user now see the shared mailbox and can they read/send as permitted?",
+        "instruction": "Preventive Tip: document shared-mailbox access and grant SendAs where legitimately needed.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-Mailbox shared@corp.com"
+        ]
+      }
+    },
+    "commands": [
+      "Get-MailboxPermission shared@corp.com"
+    ],
+    "expected_output": "User opens shared mailbox and action matches granted rights.",
+    "tags": [
+      "shared mailbox",
+      "exchange",
+      "permission",
+      "o365"
+    ]
+  },
+  {
+    "id": "EM-005",
+    "category": "Microsoft 365 \u0026 Email",
+    "symptom": "Email Bounce / Quarantine / SPF-DKIM-DMARC",
+    "severity": "P2-High",
+    "keywords": [
+      "bounce",
+      "quarantine",
+      "spf",
+      "dkim",
+      "dmarc",
+      "550 5.7.1",
+      "emails blocked",
+      "deliverability",
+      "message rejected"
+    ],
+    "step1_intake": [
+      "Get the exact NDR/bounce text and the full message header.",
+      "Note whether all outbound mail bounces or only some recipients.",
+      "Verify SPF/DKIM/DMARC records in public DNS."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the DNS record fix and a successful test send to a mailbox that previously bounced.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Records correct but external provider still rejects - escalate to M365/DNS admin to raise a deliverability case.",
+        "next": "DONE",
+        "commands": [
+          "Resolve-DnsName example.com TXT"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix SPF to include all legit senders (and avoid too many lookups), then wait for DNS propagation and retest.",
+        "next": "V1",
+        "commands": [
+          "Resolve-DnsName corp.com TXT"
+        ],
+        "expected_output": "SPF (v=spf1) includes M365 and your relay; no SPF-perm-error."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Enable DKIM in the M365 admin portal for the domain (it is often disabled by default), then retest alignment.",
+        "next": "V1",
+        "commands": [
+          "Get-DkimSigningConfig -Identity corp.com"
+        ],
+        "expected_output": "DKIM enabled and checking PASS for corp.com."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Is the bounce due to SPF fail / DKIM fail (authentication) or was the recipient quarantining you?",
+        "instruction": "Authentication failures = DNS records. Quarantine/spam = reputation/content.",
+        "yes": "N2",
+        "no": "F2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Do SPF/DKIM/DMARC checks fail for your domain in an email auth checker?",
+        "instruction": "Failing checks = fix the matching DNS TXT/CNAME records.",
+        "yes": "F1",
+        "no": "V1",
+        "commands": [
+          "Resolve-DnsName corp.com TXT"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Can you now send to an external inbox and is the delivered message authenticated (SPF PASS / DKIM PASS)?",
+        "instruction": "Preventive Tip: align SPF/DKIM/DMARC and monitor deliverability reports.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Resolve-DnsName corp.com TXT"
+        ]
+      }
+    },
+    "commands": [
+      "Resolve-DnsName corp.com TXT"
+    ],
+    "expected_output": "Email authenticated (SPF/DKIM PASS) and delivered.",
+    "tags": [
+      "spf",
+      "dkim",
+      "dmarc",
+      "bounce",
+      "quarantine",
+      "email"
+    ]
+  },
+  {
+    "id": "PER-001",
+    "category": "Printers \u0026 Peripherals",
+    "symptom": "Network Printer Offline / Stuck Queue",
+    "severity": "P3-Normal",
+    "keywords": [
+      "printer offline",
+      "spooler stuck",
+      "printer not printing",
+      "print queue",
+      "paper jam",
+      "network printer offline"
+    ],
+    "step1_intake": [
+      "Ask: is the whole office unable to print to it, or just this workstation?",
+      "Check the printer's error LED, paper/ink, and IP reachability.",
+      "Save all documents; a spooler restart drops queued jobs."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Record the offline cause, spooler/queue fix, and a successful test page.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Printer fault persists (hardware/network) - escalate to Tier-2/printer vendor with IP and error details.",
+        "next": "DONE",
+        "commands": [
+          "ping \u003cprinterIP\u003e"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the shared cause - power-cycle the printer, clear jam/ink, confirm its IP/ethernet/Wi-Fi is up.",
+        "next": "V1",
+        "commands": [
+          "ping \u003cprinterIP\u003e"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Clear the stuck queue and restart the spooler service.",
+        "next": "V1",
+        "commands": [
+          "net stop spooler",
+          "del C:\\Windows\\System32\\spool\\PRINTERS\\*.*",
+          "net start spooler"
+        ],
+        "expected_output": "Spooler restarted; queue cleared; printer set Online."
+      },
+      "F3": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Reconfigure the TCP/IP port to the correct IP and reinstall the correct driver, then test.",
+        "next": "V2",
+        "commands": [
+          "setspn -X"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Are other users able to print to it, and is the printer IP reachable now?",
+        "instruction": "Others print = client/queue. Offline to all = printer/network.",
+        "yes": "N2",
+        "no": "F1",
+        "commands": [
+          "ping \u003cprinterIP\u003e"
+        ]
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the local spooler running, and is there a stuck job showing 'Offline'?",
+        "instruction": "A stuck job marks the whole queue offline.",
+        "yes": "F2",
+        "no": "F3"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Did a test page print successfully and does the queue show 'Ready'?",
+        "instruction": "Preventive Tip: bind the queue to the printer's static IP and disable 'Use Printer Offline'.",
+        "yes": "DONE",
+        "no": "ESC"
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Did a test page print and does the queue show 'Ready'?",
+        "instruction": "Preventive Tip: set the port to a static printer IP.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "ping \u003cprinterIP\u003e",
+      "net stop spooler",
+      "net start spooler"
+    ],
+    "expected_output": "Test page prints; queue shows Ready.",
+    "tags": [
+      "printer",
+      "offline",
+      "spooler",
+      "print queue"
+    ]
+  },
+  {
+    "id": "PER-002",
+    "category": "Printers \u0026 Peripherals",
+    "symptom": "Print Spooler Service Crash Loop",
+    "severity": "P1-Critical",
+    "keywords": [
+      "spooler crash",
+      "spoolsv crash",
+      "print service stops",
+      "spooler keeps stopping",
+      "error 1068",
+      "print spooler failed"
+    ],
+    "step1_intake": [
+      "Confirm spoolsv.exe keeps stopping/restarting (event log errors 7000/7031).",
+      "Note whether it crashes on boot, on a specific job, or randomly after a driver install.",
+      "Stop spooler first - a crashing spooler degrades the whole print subsystem."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the bad driver/print monitor removed and spooler stability.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Spooler still unstable after driver cleanup - escalate to Tier-2 to review print drivers and third-party filtering (PrintMonitor) driver.",
+        "next": "DONE",
+        "commands": [
+          "wevtutil qe System /f:Text"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Isolate the culprit driver - remove third-party print drivers/monitors, delete stuck jobs, then restart the spooler.",
+        "next": "V1",
+        "commands": [
+          "net stop spooler",
+          "Get-PrinterDriver | Where { $_.Name -notmatch 'Microsoft' }",
+          "net start spooler"
+        ],
+        "expected_output": "Spooler stays running; no recurring crash events."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does spoolsv.exe crash on boot, only when a print job is sent, or randomly?",
+        "instruction": "Boot/random crash = driver/monitor. Job-triggered = that job/driver.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Clear a corrupt driver store entry or recreate the spooler registry branch, then restart.",
+        "next": "V1",
+        "commands": [
+          "pnputil /enum-drivers"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the spooler now stay 'Running' under a boot, a test job, and an idle period without stopping?",
+        "instruction": "Preventive Tip: standardize on signed/vendor print drivers and restrict unauthorized driver installs.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-Service Spooler"
+        ]
+      }
+    },
+    "commands": [
+      "net stop spooler",
+      "net start spooler",
+      "Get-PrinterDriver | ? Name -notmatch 'Microsoft'"
+    ],
+    "expected_output": "Spooler remains Running; no success-stop events.",
+    "tags": [
+      "spooler",
+      "spoolsv",
+      "print",
+      "crash"
+    ]
+  },
+  {
+    "id": "PER-003",
+    "category": "Printers \u0026 Peripherals",
+    "symptom": "SMB Scan-to-Folder Failure",
+    "severity": "P3-Normal",
+    "keywords": [
+      "scan to folder",
+      "scan to network",
+      "smb scan",
+      "scan failed",
+      "scanner no folder",
+      "can't reach share"
+    ],
+    "step1_intake": [
+      "Confirm the scan destination is a network SMB share vs a printer USB folder.",
+      "Check the share path, credentials stored in the printer, and SMB protocol support.",
+      "Note: many printers only do SMB1/SMB2 - Windows may now enforce SMB2+."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the share/credentials/SMB fix and a successful scan.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Share or authentication changes beyond the printer - escalate to File Server admin to verify share+permissions.",
+        "next": "DONE",
+        "commands": [
+          "Get-SmbShare -Name scans"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the share/credentials - confirm the folder path, create a dedicated scan user with write access, and store the correct username/password on the printer.",
+        "next": "V2",
+        "commands": [
+          "New-SmbShare -Name scans -Path D:\\scans -FullAccess scansvc"
+        ],
+        "expected_output": "Share 'scans' exists with the scan account having access."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Can the printer reach the file server (ping the share IP from the printer, and are the stored credentials correct)?",
+        "instruction": "Unreachable = network/path. Reachable = credentials/SMB/permissions.",
+        "yes": "N2",
+        "no": "F1"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the failure an SMB protocol/version mismatch, or a permissions/auth error?",
+        "instruction": "Auth error = credentials. Protocol mismatch = SMB version/firmware.",
+        "yes": "F1",
+        "no": "N2",
+        "commands": [
+          "Get-SmbServerConfiguration"
+        ]
+      },
+      "V2": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does a scan job now write a file to the folder successfully from the printer?",
+        "instruction": "Preventive Tip: give the scan account least-privilege write-only access and keep SMB supported.",
+        "yes": "DONE",
+        "no": "ESC"
+      }
+    },
+    "commands": [
+      "Get-SmbShare -Name scans",
+      "Test-NetConnection \u003cserver\u003e -Port 445"
+    ],
+    "expected_output": "Scanned file lands in the share.",
+    "tags": [
+      "scan",
+      "smb",
+      "share",
+      "printer"
+    ]
+  },
+  {
+    "id": "PER-004",
+    "category": "Printers \u0026 Peripherals",
+    "symptom": "Zebra / Thermal Label Misalignment",
+    "severity": "P3-Normal",
+    "keywords": [
+      "zebra",
+      "thermal printer",
+      "label misaligned",
+      "label drift",
+      "calibration",
+      "barcode off label",
+      "gap sensor"
+    ],
+    "step1_intake": [
+      "Ask if it recently changed stock/rolls or started after cleaning/head maintenance.",
+      "Check the label size config in the driver vs the actual roll.",
+      "Note whether it's a ZPL command issue (pitch) or sensor calibration."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the sensor calibration/driver/size fix.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Hardware head/sensor fault or intermittent skipping - escalate to printer vendor for service.",
+        "next": "DONE",
+        "commands": [
+          "^XA^WV^XZ"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Run a sensor/media calibration so the printer re-learns label gaps, then set the correct label size in the driver.",
+        "next": "V1",
+        "commands": [
+          "^XA^JUS^XZ",
+          "^XA^MN,Y^XZ"
+        ],
+        "expected_output": "Printer calibrates and prints centered on label."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Set the exact print pitch/width/height in the driver and match it to the installed media and label stock.",
+        "next": "V1",
+        "commands": [
+          "^XA^LL600^LH0,0^XZ"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Did this start after changing media rolls, ribbon type, or after a firmware update?",
+        "instruction": "Stock/driver/firmware changes disrupt calibration.",
+        "yes": "F1",
+        "no": "N2"
+      },
+      "N2": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test",
+        "prompt": "Is the label content mis-registered (too high/low) or is the label not cutting/skipping?",
+        "instruction": "Mis-registration = size/pitch. Skipping = sensor/gap calibration.",
+        "yes": "F2",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Do labels now print centered and consistent across a short test roll?",
+        "instruction": "Preventive Tip: keep the driver label size synced to the stock and re-calibrate on media change.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "^XA^FV Test^FS^XZ"
+        ]
+      }
+    },
+    "commands": [
+      "^XA^JUS^XZ",
+      "^XA^LL600^LH0,0^XZ"
+    ],
+    "expected_output": "Labels print aligned; no skip/misregistration.",
+    "tags": [
+      "zebra",
+      "thermal",
+      "label",
+      "calibration",
+      "zpl"
+    ]
+  },
+  {
+    "id": "PER-005",
+    "category": "Printers \u0026 Peripherals",
+    "symptom": "Bluetooth Pairing Loop / Dropping",
+    "severity": "P3-Normal",
+    "keywords": [
+      "bluetooth",
+      "pairing loop",
+      "bt disconnect",
+      "device keeps pairing",
+      "can't pair",
+      "bluetooth not working",
+      "headset reconnect"
+    ],
+    "step1_intake": [
+      "Ask if it loops on pair-or-fail, drops after idle, or never pairs.",
+      "Check the device is discoverable and in pairing mode.",
+      "Note Windows version and whether the adapter is built-in or USB."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the pairing/driver fix and successful device connection.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Adapter or device hardware fault persists - escalate to Hardware/Tier-2 for adapter/device testing.",
+        "next": "DONE",
+        "commands": [
+          "Get-PnpDevice -Class Bluetooth"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Clear the cached pairing - forget the device, remove it in Devices, and pair fresh; disable/re-enable the adapter.",
+        "next": "V1",
+        "commands": [
+          "Get-PnpDevice -Class Bluetooth | Disable-PnpDevice -Confirm:$false"
+        ]
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix power/driver - update the Bluetooth driver and disable Bluetooth power-saving so it stops dropping.",
+        "next": "V1",
+        "commands": [
+          "powercfg -devicequery wake_armed"
+        ]
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does the device pair then immediately drop, or never successfully pair?",
+        "instruction": "Pair-then-drop = power saving/driver/cache. Never pair = discoverable/parity.",
+        "yes": "F2",
+        "no": "F1"
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the Bluetooth device now pair and stay connected through idle and a test session?",
+        "instruction": "Preventive Tip: disable BT power-saving for devices, update drivers, remove stale pairings.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "Get-PnpDevice -Class Bluetooth"
+        ]
+      }
+    },
+    "commands": [
+      "Get-PnpDevice -Class Bluetooth",
+      "powercfg -devicequery wake_armed"
+    ],
+    "expected_output": "Device pairs and stays connected.",
+    "tags": [
+      "bluetooth",
+      "pairing",
+      "headset",
+      "adapter"
+    ]
+  },
+  {
+    "id": "PER-006",
+    "category": "Printers \u0026 Peripherals",
+    "symptom": "Smartcard / Badge Reader Failure",
+    "severity": "P2-High",
+    "keywords": [
+      "smartcard",
+      "badge reader",
+      "card reader",
+      "CAC",
+      "PIV",
+      "smart card not recognized",
+      "badge not working"
+    ],
+    "step1_intake": [
+      "Check whether the OS detects a reader/smartcard at all (Device Manager) or if the card is rejected.",
+      "Note the reader type (USB HID, PC/SC) and whether other cards work.",
+      "Verify the signing/verification middleware (e.g. ActivClient) is installed."
+    ],
+    "start_node": "N1",
+    "nodes": {
+      "DONE": {
+        "step": "Step 6: Document Findings",
+        "action": "Ticket resolved. Document the reader/driver/card fix and a successful badge read.",
+        "is_end": true
+      },
+      "ESC": {
+        "step": "Step 3: Escalate",
+        "action": "Card PKI/middleware issue or a bad card - escalate to Identity/Credential admin to test/reissue the badge.",
+        "next": "DONE",
+        "commands": [
+          "certutil -scinfo"
+        ]
+      },
+      "F1": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix the reader - reseat the USB, reinstall the PCIe/USB reader driver, and ensure the PC/SC service is running.",
+        "next": "V1",
+        "commands": [
+          "Get-Service SCardSvr",
+          "restart-Service SCardSvr"
+        ],
+        "expected_output": "Reader enumerated with no error; card cert reads."
+      },
+      "F2": {
+        "step": "Step 4: Plan \u0026 Implement",
+        "action": "Fix middleware/driver - update or reinstall the card middleware (ActivClient/CAC), and clean the card contacts.",
+        "next": "V1",
+        "commands": [
+          "certutil -scinfo"
+        ],
+        "expected_output": "certutil lists the card and its certificates."
+      },
+      "N1": {
+        "step": "Step 2 \u0026 3: Theory \u0026 Test (Obvious)",
+        "prompt": "Does the OS show the smartcard reader as present and error-free in Device Manager?",
+        "instruction": "No reader = driver/USB. Reader present = card/middleware/auth.",
+        "yes": "F2",
+        "no": "F1",
+        "commands": [
+          "Get-PnpDevice -Class 'SmartCardReader'"
+        ]
+      },
+      "V1": {
+        "step": "Step 5: Verify \u0026 Prevent",
+        "prompt": "Does the user's badge now read and authenticate successfully?",
+        "instruction": "Preventive Tip: keep reader drivers and signing middleware current; handle cards correctly.",
+        "yes": "DONE",
+        "no": "ESC",
+        "commands": [
+          "certutil -scinfo"
+        ]
+      }
+    },
+    "commands": [
+      "certutil -scinfo",
+      "Get-Service SCardSvr"
+    ],
+    "expected_output": "Badge reads and authenticates the user.",
+    "tags": [
+      "smartcard",
+      "badge",
+      "reader",
+      "piv",
+      "cac"
+    ]
+  }
+]

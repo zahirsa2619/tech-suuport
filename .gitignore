@@ -1,12 +1,3 @@
-.workers/
-reports/
-__pycache__/
-*.pyc
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-*.tmp
-.env
-node_modules/
-evidence/
-evidence-ledger.json*
+IT_Troubleshooter
+backups/
+tickets.json
