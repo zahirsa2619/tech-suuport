@@ -3696,6 +3696,21 @@ function esc(s) {
   return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
+// Escape a value for safe embedding as a single-quoted JS string literal inside
+// an HTML attribute (e.g. an inline onclick argument). HTML-entities protect the
+// outer attribute context; backslash/quotes/newlines protect the inner JS string.
+// Unlike esc(), this keeps the value round-tripping back to the original exactly.
+function escJs(s) {
+  return String(s == null ? '' : s)
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 function severityBadge(sev) {
   const s = (sev||'').toUpperCase();
   const cls = s.indexOf('P1') === 0 ? 'badge-p1' : (s.indexOf('P2') === 0 ? 'badge-p2' : (s.indexOf('P4') === 0 ? 'badge-p4' : 'badge-p3'));
@@ -4554,7 +4569,7 @@ function techLeaderboard(tix, n) {
   const maxRes = Math.max.apply(null, rows.map(r => r.resolved).concat([1]));
   let html = '';
   rows.forEach((r, i) => {
-    const nameEsc = esc(r.name).replace(/'/g, "&#39;");
+    const nameEsc = escJs(r.name);
     html += '<div class="lb-row lb-click" onclick="goQueueByOperator(\'' + nameEsc + '\')" title="Filter Ticket History for ' + esc(r.name) + '">' +
       '<div class="lb-rank r' + (i + 1) + '">' + (i + 1) + '</div>' +
       '<div class="lb-name">' + esc(r.name) + '</div>' +
@@ -4639,7 +4654,7 @@ function wbQuickProbe() {
       const dns = res.dns ? (res.dns.resolved ? '<span class="ok">&#10003; ' + esc((res.dns.ips || []).join(', ')) + '</span>' : '<span class="bad">DNS fail</span>') : '<span class="muted">n/a</span>';
       const icm = res.icmp ? (res.icmp.success ? '<span class="ok">' + res.icmp.latency_ms.toFixed(1) + ' ms</span>' : '<span class="warn">unavailable</span>') : '<span class="muted">n/a</span>';
       const tcps = (res.ports || []).map(p =>
-        '<span class="wb-pport ' + (p.open ? 'pp-open' : 'pp-closed') + '" title="TCP ' + p.port + ' ' + (p.open ? 'open ' + (p.latency_ms ? p.latency_ms.toFixed(1) + 'ms' : '') : (p.error || 'closed')) + '">' + p.port + ':' + (p.open ? 'OPEN' : '---') + '</span>').join('');
+        '<span class="wb-pport ' + (p.open ? 'pp-open' : 'pp-closed') + '" title="TCP ' + p.port + ' ' + (p.open ? 'open ' + (p.latency_ms ? p.latency_ms.toFixed(1) + 'ms' : '') : esc(p.error || 'closed')) + '">' + p.port + ':' + (p.open ? 'OPEN' : '---') + '</span>').join('');
       const verdict = res.open_all ? '<span class="wbp-ok">&#10003; Host reachable</span>' : '<span class="wbp-bad">&#9888; Reachability problem</span>';
       out.innerHTML = '<div class="wb-probe-cards"><span class="wb-pport"><b>' + esc(res.host) + '</b></span>' +
         '<span class="wb-pport">DNS ' + dns + '</span>' +
@@ -4683,7 +4698,7 @@ async function renderWallboard() {
   const catEntries = Object.keys(cats).sort((p, q) => cats[q] - cats[p]).slice(0, 8);
   const catMax = Math.max.apply(null, catEntries.map(c => cats[c]).concat([1]));
   const covBars = catEntries.map(c =>
-    '<div class="wb-bar-row clicky" style="font-size:.72rem" onclick="goCatalogCategory(\'' + esc(c).replace(/'/g, "&#39;") + '\')" title="Open catalog filtered to ' + esc(c) + '">' +
+    '<div class="wb-bar-row clicky" style="font-size:.72rem" onclick="goCatalogCategory(\'' + escJs(c) + '\')" title="Open catalog filtered to ' + esc(c) + '">' +
       '<span class="wb-bar-label" style="width:40%">' + esc(c) + '</span>' +
       '<span class="wb-bar-track"><span class="wb-bar-fill" style="width:' + (cats[c] / catMax * 100) + '%"></span></span>' +
       '<span class="wb-bar-val">' + cats[c] + '</span>' +
@@ -4741,7 +4756,7 @@ async function renderWallboard() {
   // Active jobs from the job tracker — click-to-resume each row.
   const jobs = (typeof activeJobs !== 'undefined' && Array.isArray(activeJobs)) ? activeJobs : [];
   const jobRows = jobs.slice(-4).reverse().map(j =>
-    '<tr class="qrow qjob" onclick="startSelectedJob(\'' + esc(j.treeId || '').replace(/'/g, "&#39;") + '\')" title="Resume active job ' + esc(j.treeId || '') + '">' +
+    '<tr class="qrow qjob" onclick="startSelectedJob(\'' + escJs(j.treeId || '') + '\')" title="Resume active job ' + esc(j.treeId || '') + '">' +
       '<td class="sen">&#9654; ' + esc(j.treeId || '') + '</td>' +
       '<td>' + esc(j.symptom || '') + '</td>' +
       '<td class="tier">' + esc(j.operator || 'active') + '</td>' +
@@ -4750,7 +4765,7 @@ async function renderWallboard() {
 
   // Every ticket row click-to-view its diagnostic report.
   const ticketRows = tix.slice(0, 6).map(t =>
-    '<tr class="qrow" onclick="printTicket(\'' + esc(t.id || '').replace(/'/g, "&#39;") + '\')" title="Open diagnostic report for ' + esc(t.id || '') + '">' +
+    '<tr class="qrow" onclick="printTicket(\'' + escJs(t.id || '') + '\')" title="Open diagnostic report for ' + esc(t.id || '') + '">' +
       '<td class="sen">' + esc(t.id || '') + '</td>' +
       '<td>' + esc(t.symptom || '') + '</td>' +
       '<td class="tier">' + esc((t.source || t.tree_id || '')) + '</td>' +
@@ -4771,7 +4786,7 @@ async function renderWallboard() {
   // Top P1 Critical runbooks — launch in 1 click.
   const p1pool = databank.filter(t => (t.severity || '').toUpperCase().indexOf('P1') === 0).slice(0, 7);
   const p1Cards = p1pool.map(t =>
-    '<div class="wb-p1 clicky" onclick="startTree(\'' + esc(t.id).replace(/'/g, "&#39;") + '\')" title="Launch ' + esc(t.symptom) + '">' +
+    '<div class="wb-p1 clicky" onclick="startTree(\'' + escJs(t.id) + '\')" title="Launch ' + esc(t.symptom) + '">' +
       '<div class="wb-p1-top"><span class="wb-p1-id">' + esc(t.id) + '</span>' + supportLevelBadge(t.support_level) + '</div>' +
       '<div class="wb-p1-sym">' + esc(t.symptom) + '</div>' +
       '<div class="wb-p1-act">' +
