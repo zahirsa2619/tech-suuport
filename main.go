@@ -2607,7 +2607,7 @@ const htmlUI = `<!DOCTYPE html>
   .ws-card h2 { margin:0.3rem 0 0.6rem; font-size:1.15rem; }
   .ws-card h3 { margin:1rem 0 0.4rem; font-size:0.95rem; color:#38bdf8; }
   .cmd-block { background:#0c1220; border:1px solid #1f2c47; border-left:4px solid #10b981; border-radius:6px; padding:10px 12px; margin:0.4rem 0; font-family:monospace; display:flex; align-items:center; justify-content:space-between; gap:10px; word-break:break-all; }
-  /* --- Terminal-window style command blocks (v9.0) --- */
+  /* --- Terminal-window style command blocks (v10.0) --- */
   .cmd-window { margin:0.5rem 0; border:1px solid #24344d; border-radius:9px; overflow:hidden; background:#0b1220; box-shadow:0 6px 24px rgba(0,0,0,.35); }
   .cmd-titlebar { display:flex; align-items:center; gap:10px; padding:6px 10px; background:#111a2e; border-bottom:1px solid #1f2c47; }
   .cmd-dots { display:inline-flex; gap:5px; }
@@ -2898,7 +2898,7 @@ const htmlUI = `<!DOCTYPE html>
       radial-gradient(900px 420px at 12% -8%, rgba(2,132,199,.06), transparent 60%),
       radial-gradient(800px 460px at 88% 0%, rgba(79,70,229,.05), transparent 60%); }
 
-  /* --- v9.0 glass panels (Midnight NOC) --- */
+  /* --- v10.0 glass panels (Midnight NOC) --- */
   .kpi-card, .ws-card, .side-card, .card, .tree-card,
   .center-grid, .quick-nav button, .right-rail, .imp-preview, .field-card, .book-page {
     background:var(--noc-panel);
@@ -3017,7 +3017,7 @@ const htmlUI = `<!DOCTYPE html>
 </head>
  <body>
  <div class="appbar">
-   <div class="brand"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v9.0</span></div>
+   <div class="brand"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v10.0</span></div>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
@@ -3050,7 +3050,7 @@ const htmlUI = `<!DOCTYPE html>
        <div class="cmd-logo">IT</div>
        <div>
          <div class="cmd-title">Offline IT <span>Troubleshooter</span></div>
-         <div class="cmd-sub">CompTIA Tech+ · Guided Diagnostic Console · v3.0 Command Center</div>
+         <div class="cmd-sub">CompTIA Tech+ · Guided Diagnostic Console · v10.0 Command Center</div>
        </div>
      </div>
    </div>
