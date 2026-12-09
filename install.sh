@@ -2,24 +2,36 @@
 set -e
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_USER="${SUDO_USER:-$USER}"
 
-echo "=== Installing Go (if not present) ==="
-if ! command -v go >/dev/null 2>&1; then
-  sudo apt-get update && sudo apt-get install -y golang-go
+# Detect root vs sudo environment automatically
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+elif command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo"
+else
+  echo "Error: Run this script as root (su -) or install sudo first."
+  exit 1
 fi
 
-echo "=== Building Linux Server & Portable Windows Binaries ==="
+# Match service user to the directory owner (or fallback to current/sudo user)
+APP_USER="${SUDO_USER:-$(stat -c '%U' "$APP_DIR" 2>/dev/null || echo "$USER")}"
+
+echo "=== 1. Checking Go Toolchain ==="
+if ! command -v go >/dev/null 2>&1; then
+  $SUDO apt-get update && $SUDO apt-get install -y golang-go
+fi
+
+echo "=== 2. Building Linux Server & Portable Windows Binaries ==="
 cd "$APP_DIR"
 go mod init troubleshooter 2>/dev/null || true
 gofmt -w main.go
 go vet ./...
 go build -ldflags="-s -w" -o IT_Troubleshooter .
 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o IT_Troubleshooter_Portable.exe .
-sudo chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+$SUDO chown -R "$APP_USER:$APP_USER" "$APP_DIR"
 
-echo "=== Configuring 24/7 systemd Service on Port 8080 ==="
-sudo tee /etc/systemd/system/it-troubleshooter.service >/dev/null << UNIT
+echo "=== 3. Configuring 24/7 systemd Service on Port 8080 ==="
+$SUDO tee /etc/systemd/system/it-troubleshooter.service >/dev/null << UNIT
 [Unit]
 Description=Offline IT Operations Command Center
 After=network.target
@@ -39,6 +51,6 @@ Environment="ORG_TAGLINE=CompTIA Tech+ 6-Step Diagnostic Engine"
 WantedBy=multi-user.target
 UNIT
 
-sudo systemctl daemon-reload
-sudo systemctl enable --now it-troubleshooter.service
-echo "=== Done! Running at http://$(hostname -I | awk '{print $1}'):8080 ==="
+$SUDO systemctl daemon-reload
+$SUDO systemctl enable --now it-troubleshooter.service
+echo "=== Done! Running at http://$(hostname -I | awk '{print $1}'):8080 (Service user: $APP_USER) ==="
