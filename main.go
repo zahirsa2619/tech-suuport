@@ -26,7 +26,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v12.1"
+const APP_VERSION = "v13.0"
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -3334,7 +3334,7 @@ const htmlUI = `<!DOCTYPE html>
 </head>
  <body>
 <div class="appbar">
-   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v12.1</span></div>
+   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v13.0</span></div>
    <span class="appbar-tabs"></span>
    <span class="spacer"></span>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
