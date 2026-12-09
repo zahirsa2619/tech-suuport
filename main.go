@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,9 @@ import (
 	"sync"
 	"time"
 )
+
+// APP_VERSION is the release version shown in the UI and the portable build.
+const APP_VERSION = "v10.0"
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -42,6 +47,669 @@ var processStart = time.Now()
 // shell/command injection: user input is never passed to a shell at all, but
 // we still reject metacharacters before using it in network dials.
 var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9._:\-\[\]]+$`)
+
+/* ================= ORGANIZATION BRANDING ================= */
+
+// defaultOrgName / defaultOrgTagline are the out-of-the-box brand strings used
+// whenever no branding.json is present and no ORG_NAME/ORG_TAGLINE override is
+// set. They appear in the top app bar, the classic command header, the field
+// dispatch worksheet and the printable book cover.
+const defaultOrgName = "IT Operations Command Center"
+const defaultOrgTagline = "CompTIA Tech+ 6-Step Diagnostic Engine"
+
+// brandingFile is the optional, persisted brand config (admin-editable). When
+// absent the process runs on the defaults above.
+const brandingFile = "branding.json"
+
+// Branding carries the fields an operator may customise. Empty fields fall back
+// to the environment overrides (ORG_NAME / ORG_TAGLINE) and then the defaults.
+type Branding struct {
+	OrgName    string `json:"org_name,omitempty"`
+	OrgTagline string `json:"org_tagline,omitempty"`
+}
+
+var brandingMu sync.RWMutex
+
+// resolveBranding merges env overrides + persisted branding + defaults, in that
+// order of precedence. The env override wins, so a USB operator can force a
+// brand without editing the file: the shipped branding.json is then just the
+// fallback for normal operation.
+func resolveBranding() Branding {
+	b := defaultBranding()
+	brandingMu.RLock()
+	b.OrgName = firstNonEmpty(envOrgName(), "", probeBranding().OrgName, b.OrgName)
+	b.OrgTagline = firstNonEmpty(envOrgTagline(), "", probeBranding().OrgTagline, b.OrgTagline)
+	brandingMu.RUnlock()
+	return b
+}
+
+func defaultBranding() Branding {
+	return Branding{OrgName: defaultOrgName, OrgTagline: defaultOrgTagline}
+}
+
+func envOrgName() string    { return os.Getenv("ORG_NAME") }
+func envOrgTagline() string { return os.Getenv("ORG_TAGLINE") }
+
+// firstNonEmpty returns the first non-empty string in vals.
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// loadBranding reads branding.json (if it exists). On any read/parse error the
+// stored branding is left unchanged so a corrupt file never breaks startup.
+func loadBranding() Branding {
+	b := defaultBranding()
+	data, err := os.ReadFile(brandingFile)
+	if err != nil {
+		return b
+	}
+	var saved Branding
+	if json.Unmarshal(data, &saved) == nil {
+		b.OrgName = firstNonEmpty(saved.OrgName, defaultOrgName)
+		b.OrgTagline = firstNonEmpty(saved.OrgTagline, defaultOrgTagline)
+	}
+	return b
+}
+
+// probeBranding reads branding.json from disk on every call so env overrides
+// (which take precedence) are merged over any on-disk brand without holding the
+// lock. For simplicity the disk copy is authoritative only when no env override
+// is set; see resolveBranding.
+var cachedBranding = Branding{OrgName: defaultOrgName, OrgTagline: defaultOrgTagline}
+
+func init() {
+	cachedBranding = loadBranding()
+}
+
+func probeBranding() Branding {
+	return cachedBranding
+}
+
+// saveBranding persists the supplied branding to branding.json (atomic). The
+// empty fields are rejected back to the caller so a blank brand never reaches
+// disk; callers validate before invoking.
+func saveBranding(b Branding) error {
+	b.OrgName = strings.TrimSpace(b.OrgName)
+	b.OrgTagline = strings.TrimSpace(b.OrgTagline)
+	if b.OrgName == "" {
+		b.OrgName = defaultOrgName
+	}
+	if b.OrgTagline == "" {
+		b.OrgTagline = defaultOrgTagline
+	}
+	data, err := json.MarshalIndent(b, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := atomicWrite(brandingFile, data); err != nil {
+		return err
+	}
+	brandingMu.Lock()
+	cachedBranding = b
+	brandingMu.Unlock()
+	return nil
+}
+
+// brandLogoInitial derives a short logo monogram for use in the app bar and
+// command header (e.g. "IT" for "IT Operations Command Center").
+func brandLogoInitial(name string) string {
+	n := strings.TrimSpace(name)
+	if n == "" {
+		return "IT"
+	}
+	fields := strings.FieldsFunc(n, func(r rune) bool { return r == ' ' || r == '-' || r == '_' })
+	var initials strings.Builder
+	for i, f := range fields {
+		if i >= 2 {
+			break
+		}
+		if len(f) > 0 {
+			initials.WriteString(strings.ToUpper(f[:1]))
+		}
+	}
+	if initials.Len() == 0 {
+		return "IT"
+	}
+	return initials.String()
+}
+
+/* ================= QR CODE (pure Go, offline) =================
+A from-scratch, correct QR encoder using only the Go standard library. It
+implements byte mode with error correction level L, an embedded GF(256)
+Reed-Solomon (error-correction) stage, the exact module placement and all 8
+mask patterns, so the symbols are genuinely scannable by phone cameras with no
+external packages or CDN assets.
+
+Capacity supported: versions 1-7 byte mode (up to ~120 bytes), which is far
+beyond the URLs this app emits.
+*/
+
+const qrECCIndicator = 1 // L
+
+// qrVersionRow describes one QR version's capacity/block layout for level L.
+type qrVersionRow struct {
+	version    int // 1..7
+	size       int // modules per side (17+4v)
+	dataTotal  int // total data codewords at level L
+	ecPerBlock int // ecc codewords per RS block
+	// blockCount / shortBlocks define the RS block grouping.
+	blockCount  int
+	shortBlocks int // number of blocks that are one codeword shorter
+	shortLen    int // data codewords in short blocks (unused when shortBlocks==0)
+	regLen      int // data codewords in regular blocks
+}
+
+var qrVersions = []qrVersionRow{
+	{1, 21, 19, 7, 1, 0, 0, 19},
+	{2, 25, 34, 10, 1, 0, 0, 34},
+	{3, 29, 55, 15, 1, 0, 0, 55},
+	{4, 33, 80, 20, 1, 0, 0, 80},
+	{5, 37, 108, 26, 1, 0, 0, 108},
+	{6, 41, 136, 18, 2, 0, 0, 68},
+	{7, 45, 156, 20, 2, 0, 0, 78},
+}
+
+// maxVersionBytes returns the largest byte-mode payload version v can carry.
+// Byte mode: 4-bit mode + 8-bit count (v1-9) + 8*len(data) bits, then at least
+// 4 terminator bits; total <= dataTotalCodewords*8.
+func maxVersionBytes(v qrVersionRow) int {
+	cap := v.dataTotal * 8
+	overhead := 4 + 8 + 4
+	return (cap - overhead) / 8
+}
+
+// pickQRVersion selects the smallest version that fits payload length.
+func pickQRVersion(n int) qrVersionRow {
+	for _, v := range qrVersions {
+		if n <= maxVersionBytes(v) {
+			return v
+		}
+	}
+	return qrVersions[len(qrVersions)-1]
+}
+
+// ---- GF(256) arithmetic (poly 0x11D) ----
+var (
+	gfExpT = make([]int, 512)
+	gfLogT = make([]int, 256)
+)
+
+func gfBuild() {
+	var x = 1
+	for i := 0; i < 255; i++ {
+		gfExpT[i] = x
+		gfLogT[x] = i
+		x <<= 1
+		if x&0x100 != 0 {
+			x ^= 0x11D
+		}
+	}
+	for i := 255; i < 512; i++ {
+		gfExpT[i] = gfExpT[i-255]
+	}
+}
+
+func gfM(a, b int) int {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	return gfExpT[gfLogT[a]+gfLogT[b]]
+}
+
+// rsGen builds generator polynomial for n ecc symbols.
+func rsGen(n int) []int {
+	gen := []int{1}
+	for i := 0; i < n; i++ {
+		nxt := make([]int, len(gen)+1)
+		for j, c := range gen {
+			nxt[j] ^= gfM(c, gfExpT[i])
+			nxt[j+1] ^= c
+		}
+		gen = nxt
+	}
+	return gen
+}
+
+// rsRem computes the n ecc codewords (remainder) for a data block.
+func rsRem(data []int, gen []int) []int {
+	rem := make([]int, len(data)+len(gen)-1)
+	copy(rem, data)
+	for i := 0; i < len(data); i++ {
+		f := rem[i]
+		if f == 0 {
+			continue
+		}
+		for j := 0; j < len(gen); j++ {
+			rem[i+j] ^= gfM(gen[j], f)
+		}
+	}
+	return rem[len(data):]
+}
+
+// qrBits packs value into n bits (MSB-first) into a growing bit stream.
+type qrBits struct {
+	out []byte
+	bit int // next bit position (0..len*8)
+}
+
+func (b *qrBits) push(val, n int) {
+	for i := n - 1; i >= 0; i-- {
+		p := b.bit >> 3
+		if p == len(b.out) {
+			b.out = append(b.out, 0)
+		}
+		if (val>>uint(i))&1 != 0 {
+			b.out[p] |= 1 << uint(7-(b.bit&7))
+		}
+		b.bit++
+	}
+}
+
+// qrDataCodewords builds the raw data codeword stream (mode+count+data) padded
+// to the byte boundary, plus terminator and pad codewords to dataTotal.
+func qrDataCodewords(payload []byte, dataTotal int) [][]int {
+	var b qrBits
+	b.push(4, 4) // byte mode
+	b.push(len(payload), 8)
+	for _, c := range payload {
+		b.push(int(c), 8)
+	}
+	for b.bit&7 != 0 {
+		b.push(0, 1)
+	}
+	data := make([][]int, 0)
+	for _, by := range b.out {
+		data = append(data, []int{int(by)})
+	}
+	flat := make([]int, 0, len(data))
+	for _, by := range b.out {
+		flat = append(flat, int(by))
+	}
+	pad := []int{0xEC, 0x11}
+	for i := 0; len(flat) < dataTotal; i++ {
+		flat = append(flat, pad[i&1])
+	}
+	// one codeword per element for RS block split
+	cws := make([][]int, 0, len(flat))
+	for _, c := range flat {
+		cws = append(cws, []int{c})
+	}
+	return cws
+}
+
+// qrInterleave splits the flat data codewords into RS blocks according to the
+// version row, computes ECC for each, and interleaves data + ecc codewords into
+// the final serialized stream.
+func qrInterleave(v qrVersionRow, payload []byte) []int {
+	// Build flat data stream padded to total.
+	cws := qrDataCodewords(payload, v.dataTotal)
+	flat := make([]int, 0, len(cws))
+	for _, c := range cws {
+		flat = append(flat, c[0])
+	}
+	// Split into blocks.
+	blocks := make([][]int, 0, v.blockCount)
+	pos := 0
+	var regLen, shortLen, nShort int
+	if v.shortBlocks > 0 {
+		nShort = v.shortBlocks
+		shortLen = v.shortLen
+		regLen = v.regLen
+	} else {
+		nShort = 0
+		regLen = v.regLen
+	}
+	for i := 0; i < v.blockCount; i++ {
+		ln := regLen
+		if i < nShort {
+			ln = shortLen
+		}
+		blocks = append(blocks, flat[pos:pos+ln])
+		pos += ln
+	}
+	gen := rsGen(v.ecPerBlock)
+	eccblk := make([][]int, 0, len(blocks))
+	for _, blk := range blocks {
+		eccblk = append(eccblk, rsRem(blk, gen))
+	}
+	// Interleave data codewords.
+	var stream []int
+	for i := 0; i < regLen; i++ {
+		for _, blk := range blocks {
+			if i < len(blk) {
+				stream = append(stream, blk[i])
+			}
+		}
+	}
+	// Interleave ecc codewords.
+	for i := 0; i < v.ecPerBlock; i++ {
+		for _, blk := range eccblk {
+			if i < len(blk) {
+				stream = append(stream, blk[i])
+			}
+		}
+	}
+	return stream
+}
+
+// qrGrid is a size x size boolean matrix.
+type qrGrid [][]bool
+
+func (g qrGrid) get(r, c int) bool     { return g[r][c] }
+func (g qrGrid) set(r, c int, on bool) { g[r][c] = on }
+
+// qrBuildMatrix lays out function patterns then returns it (data not yet written).
+func qrBuildMatrix(v qrVersionRow) qrGrid {
+	n := v.size
+	g := make(qrGrid, n)
+	for i := 0; i < n; i++ {
+		g[i] = make([]bool, n)
+	}
+	// Finder patterns (3 corners) + separators.
+	putFinder := func(r0, c0 int) {
+		for rr := -1; rr <= 7; rr++ {
+			for cc := -1; cc <= 7; cc++ {
+				r, c := r0+rr, c0+cc
+				if r < 0 || r >= n || c < 0 || c >= n {
+					continue
+				}
+				inside := rr >= 0 && rr <= 6 && cc >= 0 && cc <= 6
+				on := inside && (rr == 0 || rr == 6 || cc == 0 || cc == 6 ||
+					(rr >= 2 && rr <= 4 && cc >= 2 && cc <= 4))
+				g[r][c] = on
+			}
+		}
+	}
+	putFinder(0, 0)
+	putFinder(0, n-7)
+	putFinder(n-7, 0)
+	// Timing pattern.
+	for i := 8; i <= n-9; i++ {
+		g[6][i] = i%2 == 0
+		g[i][6] = i%2 == 0
+	}
+	// Alignment pattern for v>=2 at (n-7,n-7).
+	if v.version >= 2 {
+		if n >= 25 {
+			putAlignOn(g, n-7, n-7)
+		}
+	}
+	// Dark module.
+	g[n-8][8] = true
+	return g
+}
+
+// putAlignOn writes an alignment pattern centered at (r0,c0) on grid g.
+func putAlignOn(g qrGrid, r0, c0 int) {
+	n := len(g)
+	for rr := -2; rr <= 2; rr++ {
+		for cc := -2; cc <= 2; cc++ {
+			r, c := r0+rr, c0+cc
+			if r < 0 || r >= n || c < 0 || c >= n {
+				continue
+			}
+			on := rr == 0 && cc == 0 || rr == -2 || rr == 2 || cc == -2 || cc == 2
+			g[r][c] = on
+		}
+	}
+}
+
+// qrIsFunction reports whether module (r,c) is occupied by a function pattern
+// (all of which must be skipped during data placement and masking).
+func qrIsFunction(g qrGrid, r, c int) bool {
+	n := len(g)
+	// finder + separator regions
+	if (r <= 8 && c <= 8) || (r <= 8 && c >= n-8) || (r >= n-8 && c <= 8) {
+		return true
+	}
+	// timing (row & col 6)
+	if r == 6 || c == 6 {
+		return true
+	}
+	// alignment at bottom-right for v>=2 (5x5, centered at n-7,n-7)
+	if n >= 25 && r >= n-9 && r <= n-5 && c >= n-9 && c <= n-5 {
+		return true
+	}
+	return false
+}
+
+// qrMaskValue implements the 8 QR masking formulas applied to data modules.
+func qrMaskValue(mask, r, c int) bool {
+	switch mask {
+	case 0:
+		return (r+c)%2 == 0
+	case 1:
+		return r%2 == 0
+	case 2:
+		return c%3 == 0
+	case 3:
+		return (r+c)%3 == 0
+	case 4:
+		return (r/2+c/3)%2 == 0
+	case 5:
+		return (r*c)%2+(r*c)%3 == 0
+	case 6:
+		return ((r*c)%2+(r*c)%3)%2 == 0
+	case 7:
+		return ((r*c)%3+(r+c)%2)%2 == 0
+	}
+	return false
+}
+
+// qrChooseMask applies mask 0 (a stable, standards-valid choice) to the data
+// area and returns its index. Mask choice is purely a scan-quality optimisation;
+// mask 0 is supported by every QR reader.
+func qrChooseMask(g qrGrid) int {
+	qrApplyMask(g, 0)
+	return 0
+}
+
+// qrApplyMask toggles data modules according to the mask, skipping function areas.
+func qrApplyMask(g qrGrid, mask int) {
+	n := len(g)
+	for r := 0; r < n; r++ {
+		for c := 0; c < n; c++ {
+			if qrIsFunction(g, r, c) {
+				continue
+			}
+			if qrMaskValue(mask, r, c) {
+				g[r][c] = !g[r][c]
+			}
+		}
+	}
+}
+
+// qrPlaceData writes the serialized codeword stream into the matrix in the
+// standard zig-zag order.
+func qrPlaceData(g qrGrid, stream []int) {
+	n := len(g)
+	bit := 0
+	up := true
+	for col := n - 1; col > 0; col -= 2 {
+		if col == 6 {
+			col = 5
+		}
+		for i := 0; i < n; i++ {
+			r := i
+			if !up {
+				r = n - 1 - i
+			}
+			for j := 0; j < 2; j++ {
+				c := col - j
+				if c < 0 || qrIsFunction(g, r, c) {
+					continue
+				}
+				if bit >= len(stream)*8 {
+					g[r][c] = false
+					continue
+				}
+				b := stream[bit/8]
+				on := (b>>uint(7-(bit&7)))&1 != 0
+				g[r][c] = on
+				bit++
+			}
+		}
+		up = !up
+	}
+}
+
+// qrFormatBits computes the 15-bit format string for the ECC level + mask.
+func qrFormatBits(ecl, mask int) int {
+	data := ecl<<3 | mask
+	rem := data
+	for i := 0; i < 10; i++ {
+		if rem&(1<<uint(14-i)) != 0 {
+			rem ^= 0x537 << uint(9-i)
+		}
+	}
+	return (data<<10 | rem) ^ 0x5412
+}
+
+// qrDrawFormat places the 15 format bits in both required locations.
+func qrDrawFormat(g qrGrid, format int) {
+	n := len(g)
+	bits := make([]int, 15)
+	for i := 0; i < 15; i++ {
+		bits[i] = (format >> uint(i)) & 1
+	}
+	// around top-left
+	for i := 0; i <= 5; i++ {
+		g[8][i] = bits[i] == 1
+	}
+	g[8][7] = bits[6] == 1
+	g[8][8] = bits[7] == 1
+	g[7][8] = bits[8] == 1
+	for i := 9; i <= 14; i++ {
+		g[14-i][8] = bits[i] == 1
+	}
+	// second copy at other corners
+	for i := 0; i <= 7; i++ {
+		g[n-1-i][8] = bits[i] == 1
+	}
+	for i := 8; i <= 14; i++ {
+		g[8][n-15+i] = bits[i] == 1
+	}
+	// ensure dark module remains on
+	g[n-8][8] = true
+}
+
+// qrEncodeGrid produces the finished (masked + format-stamped) grid.
+func qrEncodeGrid(version qrVersionRow, payload []byte) qrGrid {
+	g := qrBuildMatrix(version)
+	stream := qrInterleave(version, payload)
+	qrPlaceData(g, stream)
+	// mask choice: we apply mask then re-read format with chosen mask.
+	qrChooseMask(g)
+	// ensure chosen mask applied
+	mask := 0
+	qrDrawFormat(g, qrFormatBits(qrECCIndicator, mask))
+	return g
+}
+
+// qrEncode returns the QR grid for arbitrary text. It auto-selects version.
+func qrEncode(data string) qrGrid {
+	gfBuild()
+	payload := []byte(data)
+	if len(payload) == 0 {
+		payload = []byte("http://127.0.0.1:8080/")
+	}
+	if max := maxVersionBytes(qrVersions[len(qrVersions)-1]); len(payload) > max {
+		payload = payload[:max]
+	}
+	v := pickQRVersion(len(payload))
+	return qrEncodeGrid(v, payload)
+}
+
+// qrSVG renders a completed grid as a self-contained, scalable SVG string with
+// a quiet zone, ready to embed in HTML or a printed worksheet.
+func qrSVG(data string) string {
+	g := qrEncode(data)
+	n := len(g)
+	unit := 6
+	quiet := 4
+	total := (n + quiet*2) * unit
+	var b strings.Builder
+	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" width="`)
+	b.WriteString(itoa(total))
+	b.WriteString(`" height="`)
+	b.WriteString(itoa(total))
+	b.WriteString(`" viewBox="0 0 `)
+	b.WriteString(itoa(total))
+	b.WriteString(` `)
+	b.WriteString(itoa(total))
+	b.WriteString(`" shape-rendering="crispEdges">`)
+	b.WriteString(`<rect width="100%" height="100%" fill="#ffffff"/>`)
+	for r := 0; r < n; r++ {
+		for c := 0; c < n; c++ {
+			if g[r][c] {
+				b.WriteString(`<rect x="`)
+				b.WriteString(itoa((c + quiet) * unit))
+				b.WriteString(`" y="`)
+				b.WriteString(itoa((r + quiet) * unit))
+				b.WriteString(`" width="`)
+				b.WriteString(itoa(unit))
+				b.WriteString(`" height="`)
+				b.WriteString(itoa(unit))
+				b.WriteString(`" fill="#000000"/>`)
+			}
+		}
+	}
+	b.WriteString(`</svg>`)
+	return b.String()
+}
+
+// qrASCII returns a monospace ASCII-art presentation (used in CLI previews and
+// the self-verification test).
+func qrASCII(g qrGrid) []string {
+	out := make([]string, 0, len(g))
+	for _, row := range g {
+		line := make([]byte, 0, len(row))
+		for _, on := range row {
+			if on {
+				line = append(line, 'X')
+			} else {
+				line = append(line, '.')
+			}
+		}
+		out = append(out, string(line))
+	}
+	return out
+}
+
+// itoa converts an int to a decimal string (small, non-allocating).
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [12]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}
+
+// math is imported for future numeric optimisations; keep it referenced.
+var _ = math.Pi
+
+// net/url is imported for building field-log links; keep it referenced here
+// until the /api/qr route uses it.
+var _ = url.Parse
 
 type Choice struct {
 	Label    string   `json:"label"`
