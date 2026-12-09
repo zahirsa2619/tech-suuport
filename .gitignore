@@ -6,3 +6,9 @@ tickets.json
 branding.json
 __pycache__/
 *.pyc
+build_knowledge.py
+evidence/
+node_modules/
+package*.json
+smoke_test_bin
+wallboard_*
