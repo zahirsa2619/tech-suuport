@@ -707,8 +707,9 @@ func itoa(n int) string {
 // math is imported for future numeric optimisations; keep it referenced.
 var _ = math.Pi
 
-// net/url is imported for building field-log links; keep it referenced here
-// until the /api/qr route uses it.
+// net/url is imported for building field-log links and the /api/qr handler
+// (which reads the encoded URL through r.URL.Query()); keep the package
+// referenced here so the import stays live.
 var _ = url.Parse
 
 type Choice struct {
@@ -1994,6 +1995,63 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// handleQR renders the payload as an SVG QR code. The value is taken from the
+// "data" query parameter (callers URL-encode it, so Query() decodes it for us).
+func handleQR(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	data := r.URL.Query().Get("data")
+	if strings.TrimSpace(data) == "" {
+		http.Error(w, "missing data param", http.StatusBadRequest)
+		return
+	}
+	if len(data) > 2048 {
+		http.Error(w, "data param too long", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(qrSVG(data)))
+}
+
+// handleGetBranding returns the resolved brand (env overrides + branding.json +
+// defaults) so the UI can theme the header, worksheets and book cover.
+func handleGetBranding(w http.ResponseWriter, r *http.Request) {
+	b := resolveBranding()
+	writeJSON(w, http.StatusOK, b)
+}
+
+// handlePostBranding persists a custom brand. Admin-gated via requireAdmin so
+// only an unlocked operator can change the shipped branding.json.
+func handlePostBranding(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	var req struct {
+		OrgName    string `json:"org_name"`
+		OrgTagline string `json:"org_tagline"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+		return
+	}
+	if strings.TrimSpace(req.OrgName) == "" && strings.TrimSpace(req.OrgTagline) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "provide at least one value"})
+		return
+	}
+	if err := saveBranding(Branding{OrgName: req.OrgName, OrgTagline: req.OrgTagline}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resolveBranding())
+}
+
 /* ================= OLLAMA (optional, offline-graceful) ================= */
 
 func ollamaReachable() (bool, []string) {
@@ -2430,7 +2488,7 @@ const htmlUI = `<!DOCTYPE html>
   .container { max-width: 1640px; width: 96%; margin: 0 auto; }
   /* --- Command Center Header --- */
   .cmd-header { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:1.4rem 0 0.4rem; flex-wrap:wrap; }
-  .cmd-brand { display:flex; align-items:center; gap:12px; min-width:0; }
+  .cmd-brand { display:flex; align-items:center; gap:12px; min-width:0; cursor:pointer; }
   .cmd-logo { width:44px; height:44px; border-radius:10px; background:linear-gradient(135deg,#0ea5e9,#6366f1); display:flex; align-items:center; justify-content:center; font-weight:800; color:#0c1220; font-size:1.2rem; flex-shrink:0; }
   .cmd-title { font-size:1.5rem; font-weight:800; color:#f8fafc; margin:0; line-height:1.1; }
   .cmd-title span { color:#0ea5e9; }
@@ -2798,9 +2856,13 @@ const htmlUI = `<!DOCTYPE html>
   .f-node .expected { color:#000 !important; }
   .f-result { border-top:1px dotted #000; }
   .fill-in { color:#64748b !important; }
-  .print-head { border-bottom:2px solid #000; padding-bottom:1rem; margin-bottom:1.2rem; }
-  .print-head > div:first-child { font-size:0.78rem; text-transform:uppercase; letter-spacing:0.05em; color:#334155; }
+  .print-head { border-bottom:2px solid #000; padding-bottom:1rem; margin-bottom:1.2rem; position:relative; }
+  .print-head > div:first-child { font-size:0.78rem; text-transform:uppercase; letter-spacing:0.05em; color:#334155; padding-right:130px; }
   .field-print .muted { color:#374151 !important; }
+  .qr-box { position:absolute; top:0; right:0; text-align:center; border:1px solid #cbd5e1; border-radius:6px;
+    padding:6px; background:#ffffff; break-inside:avoid; page-break-inside:avoid; }
+  .qr-box img { display:block; image-rendering:pixelated; }
+  .qr-cap { font-size:0.6rem; color:#334155; margin-top:4px; line-height:1.2; }
 
   /* --- Field repair log form --- */
   .nodelist { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:6px; margin:0.4rem 0 0.9rem; }
@@ -2858,6 +2920,8 @@ const htmlUI = `<!DOCTYPE html>
     .print-toolbar, .print-toolbar .btn-small, .print-toolbar button { display:none !important; }
     .print-toolbar .label { display:none !important; }
     .f-node { break-inside:avoid; page-break-inside:avoid; }
+    .qr-box { border-color:#000000 !important; background:#ffffff !important; }
+    .qr-box .qr-cap { color:#000000 !important; }
 
     /* --- Printable Book Edition: only the book body prints --- */
     body.book-printing .toolbar, body.book-printing .tabs,
@@ -2915,7 +2979,7 @@ const htmlUI = `<!DOCTYPE html>
     -webkit-backdrop-filter:blur(var(--glass-blur)); border-bottom:1px solid var(--noc-border);
     box-shadow:0 1px 0 rgba(56,189,248,.14), 0 8px 30px rgba(0,0,0,.22); }
   html[data-theme="light"] .appbar { background:rgba(255,255,255,.72); }
-  .appbar .brand { display:flex; align-items:center; gap:10px; font-weight:800; }
+  .appbar .brand { display:flex; align-items:center; gap:10px; font-weight:800; cursor:pointer; }
   .appbar .brand .logo { width:32px; height:32px; border-radius:8px; display:flex; align-items:center; justify-content:center;
     font-weight:800; font-size:.9rem; color:#0b1020; background:linear-gradient(135deg,#0ea5e9,#6366f1); }
   .appbar .spacer { flex:1; }
@@ -3017,7 +3081,7 @@ const htmlUI = `<!DOCTYPE html>
 </head>
  <body>
  <div class="appbar">
-   <div class="brand"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v10.0</span></div>
+   <div class="brand" onclick="navigate(['triage'])" title="Back to Triage console"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v10.0</span></div>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
@@ -3028,9 +3092,13 @@ const htmlUI = `<!DOCTYPE html>
    </button>
    <button class="pill" onclick="toggleDrawer()" title="Active diagnostic jobs">
      <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6M15 16h6"/></svg>
-     Active Jobs <span class="n" id="jobs-pill-count">0</span>
-   </button>
-   <span class="spacer"></span>
+Active Jobs <span class="n" id="jobs-pill-count">0</span>
+    </button>
+    <button class="pill" onclick="openBrandingModal()" title="Custom branding settings">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>
+      Branding
+    </button>
+    <span class="spacer"></span>
    <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
  </div>
  <div id="jobs-drawer" class="drawer">
@@ -3046,7 +3114,7 @@ const htmlUI = `<!DOCTYPE html>
  </div>
  <div class="container">
    <div class="cmd-header">
-     <div class="cmd-brand">
+     <div class="cmd-brand" onclick="navigate(['triage'])" title="Back to Triage console">
        <div class="cmd-logo">IT</div>
        <div>
          <div class="cmd-title">Offline IT <span>Troubleshooter</span></div>
@@ -3069,6 +3137,7 @@ const htmlUI = `<!DOCTYPE html>
       <span class="spacer"></span>
       <button class="btn-small btn-next" onclick="openImportRunbooks()">&#128229; Import Runbooks</button>
       <button class="btn-small btn-next" onclick="openBookExporter()">&#128218; Export Printable Book</button>
+       <button class="btn-small btn-next" onclick="downloadWindowsExe()" title="Download IT_Troubleshooter_Portable.exe">&#128187; Download Windows .exe</button>
     </div>
 
    <div class="tabs">
@@ -3126,8 +3195,88 @@ async function init() {
   loadSystemInfo();
   refreshTickets().then(() => renderHome(''));
   checkOllama();
+  loadBrandingApp();
+  if (window.navigate && location.hash && location.hash !== '#/triage'){
+    window.navigate(location.hash.replace(/^#\/?/, '').split('/').filter(Boolean));
+  }
 }
 init();
+
+/* ===== Custom Branding (admin) + Windows download ===== */
+let currentBrand = null;
+function logoInitial(name) {
+  const n = (name || '').trim();
+  if (!n) return 'IT';
+  const parts = n.replace(/[_-]+/g, ' ').split(/\s+/).filter(Boolean).slice(0, 2);
+  const marked = parts.map(p => (p[0] || '').toUpperCase()).join('');
+  return marked || 'IT';
+}
+function applyBranding(b) {
+  if (!b) return;
+  currentBrand = b;
+  const li = logoInitial(b.org_name);
+  document.querySelectorAll('.appbar .brand .logo, .cmd-logo').forEach(el => { el.textContent = li; });
+  const appLabel = document.querySelector('.appbar .brand > span:not(.ver-pill)');
+  if (appLabel) appLabel.textContent = b.org_name || 'NOC Console';
+  const title = document.querySelector('.cmd-title');
+  if (title) title.textContent = b.org_name || 'Offline IT Troubleshooter';
+  const sub = document.querySelector('.cmd-sub');
+  if (sub) sub.textContent = b.org_tagline || '';
+  if (typeof bookTitle !== 'undefined' && b.org_name) bookTitle = b.org_name + ' Encyclopedia';
+  if (typeof bookSubtitle !== 'undefined' && b.org_tagline) bookSubtitle = b.org_tagline;
+}
+async function loadBrandingApp() {
+  try {
+    const r = await fetch('/api/branding');
+    const b = await r.json();
+    applyBranding(b);
+  } catch (e) { /* defaults apply if branding endpoint unavailable */ }
+}
+function openBrandingModal() {
+  const open = () => {
+    fetch('/api/branding').then(r => r.json()).then(b => {
+      document.getElementById('app').innerHTML =
+        '<div class="overlay"><div class="modal">' +
+        '<h3>&#127912; Custom Branding Settings</h3>' +
+        '<p class="muted">Customize the org name and tagline used across the Command Header, Field Dispatch Worksheets, and the printed Book Edition. Changes are saved to branding.json on this node and persist across restarts.</p>' +
+        '<label>Organization Name</label>' +
+        '<input type="text" id="br-name" value="' + esc(b.org_name || '') + '">' +
+        '<label>Organization Tagline</label>' +
+        '<input type="text" id="br-tag" value="' + esc(b.org_tagline || '') + '">' +
+        '<div id="br-msg" class="muted"></div>' +
+        '<div class="row">' +
+        '<button class="btn-next" onclick="saveBranding()">&#128190; Save Branding</button> ' +
+        '<button class="btn-reset" onclick="renderHome(\'\')">Close</button>' +
+        '</div></div></div>';
+    }).catch(() => toast('Failed to load branding.', true));
+  };
+  if (adminUnlocked) { open(); return; }
+  ensureAdmin(open);
+}
+async function saveBranding() {
+  const name = (document.getElementById('br-name') || {}).value || '';
+  const tag = (document.getElementById('br-tag') || {}).value || '';
+  const msg = document.getElementById('br-msg');
+  const res = await fetch('/api/branding', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Admin-PIN': adminPINValue },
+    body: JSON.stringify({ org_name: name.trim(), org_tagline: tag.trim() })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d.error || 'Save failed.') + '</span>'; return; }
+  applyBranding(d);
+  toast('Branding updated.');
+  renderHome('');
+}
+function downloadWindowsExe() {
+  const a = document.createElement('a');
+  a.href = '/api/download/windows-exe';
+  a.download = 'IT_Troubleshooter_Portable.exe';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  toast('Downloading Windows build…');
+}
 
 async function loadSystemInfo() {
   try {
@@ -5114,9 +5263,11 @@ function renderFieldWorksheet(id) {
              '<button class="btn-small btn-reset sop-skip-print" onclick="showTab(currentTree ? \'triage\' : \'triage\')">&#8592; Back</button>' +
              '<span class="spacer"></span></div>';
 
+  const brandName = (currentBrand && currentBrand.org_name) || 'Offline IT Troubleshooter';
+  const qrData = window.location.origin + '/#/field-log/' + t.id;
   html += '<div class="field-print">' +
           '<div class="print-head">' +
-          '<div style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.05em">Offline IT Troubleshooter &middot; Field Dispatch Worksheet (Print + Fill-In)</div>' +
+          '<div style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.05em">' + esc(brandName) + ' &middot; Field Dispatch Worksheet (Print + Fill-In)</div>' +
           '<h1>' + esc(t.symptom) + '</h1>' +
           '<div class="meta">' +
           '<div><b>Playbook ID:</b> ' + esc(t.id) + '</div>' +
@@ -5124,6 +5275,10 @@ function renderFieldWorksheet(id) {
           '<div><b>Severity:</b> ' + severityBadge(t.severity) + ' ' + supportLevelBadge(t.support_level) + '</div>' +
           '<div><b>Date:</b> ' + esc(dateStr) + ' &nbsp; <b>Technician:</b> ______________</div>' +
           '<div><b>Site / Asset:</b> ______________________ &nbsp; <b>Ticket Ref:</b> ______________</div>' +
+          '</div>' +
+          '<div class="qr-box">' +
+          '<img src="/api/qr?data=' + encodeURIComponent(qrData) + '" alt="Scan to Log Field Repair" width="88" height="88">' +
+          '<div class="qr-cap">Scan to Log<br>Field Repair</div>' +
           '</div></div>';
 
   html += '<div class="print-section"><h2>&#128203; Step 1: Intake &amp; Data Safety (verify with user)</h2>';
@@ -5999,6 +6154,8 @@ showTab('triage');
     let hash;
     if (first === 'workspace'){
       hash = seg[1] ? '#/workspace/' + encodeURIComponent(seg[1]) : '#/triage';
+    } else if (first === 'field-log'){
+      hash = seg[1] ? '#/field-log/' + encodeURIComponent(seg[1]) : '#/field-log';
     } else if (ROUTE_TAB[first]){
       hash = '#/' + first;
     } else {
@@ -6021,6 +6178,13 @@ showTab('triage');
       if (j) startSelectedJob(id);
       else if (typeof startTree==='function') startTree(id);
       else if (typeof showTab==='function') showTab('triage');
+      return;
+    }
+    if (first === 'field-log'){
+      const fid = decodeURIComponent(parts[1] || '');
+      if (fid && typeof renderFieldRepairForm === 'function') renderFieldRepairForm(fid);
+      else if (typeof showTab === 'function') showTab('triage');
+      if (_syncTabs) _syncTabs('field-log');
       return;
     }
     const tab = ROUTE_TAB[first] || 'triage';
@@ -6146,6 +6310,18 @@ func main() {
 		}
 	})
 	http.HandleFunc("/api/databank/import", handleImportDatabank)
+
+	http.HandleFunc("/api/qr", handleQR)
+	http.HandleFunc("/api/branding", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			handleGetBranding(w, r)
+		case http.MethodPost:
+			handlePostBranding(w, r)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
 
 	http.HandleFunc("/api/download/windows-exe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
