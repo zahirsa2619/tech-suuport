@@ -26,7 +26,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v11.0"
+const APP_VERSION = "v12.0"
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -3187,30 +3187,118 @@ const htmlUI = `<!DOCTYPE html>
   .imodal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
   .imodal-actions .btn-small { margin:0; }
   .imodal-box .err { color:#f87171; font-size:.82rem; margin-top:8px; min-height:1em; }
+
+  /* ==================== v12.0 NOC Bento Wallboard ==================== */
+  :root, .wb-theme {
+    --wb-bg:#0d1127; --wb-card:#161c3a; --wb-radius:12px; --wb-gap:14px;
+    --wb-num:#f8fafc; --wb-mut:#94a3b8; --wb-track:#1e293b;
+    --wb-sky:#38bdf8; --wb-mint:#10b981; --wb-rose:#f43f5e; --wb-amber:#f59e0b;
+  }
+  .wb { display:grid; grid-template-columns:1.05fr 1.65fr 0.95fr; gap:var(--wb-gap); align-items:stretch; margin-top:0.4rem; }
+  html[data-theme="light"] .wb { --wb-bg:#f1f5f9; --wb-card:#ffffff; --wb-num:#0f172a; --wb-mut:#64748b; --wb-track:#e2e8f0; }
+  .wb-card { background:var(--wb-card); padding:16px 16px; display:flex; flex-direction:column;
+    border-radius:var(--wb-radius); box-shadow:0 10px 26px rgba(0,0,0,.22); min-height:0; }
+  .wb-card .wb-h { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:0.72rem;
+    text-transform:uppercase; letter-spacing:0.09em; color:var(--wb-mut); font-weight:800; }
+  .wb-card .wb-h .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+  .wb-col { display:flex; flex-direction:column; gap:var(--wb-gap); }
+
+  /* Hero value cards */
+  .wb-hero { text-align:center; padding:14px 12px; }
+  .wb-hero .vh { font-size:1.6rem; font-weight:800; color:var(--wb-num); line-height:1;
+    font-variant-numeric:tabular-nums; letter-spacing:-0.01em; }
+  .wb-hero .vh small { font-size:0.75rem; color:var(--wb-mut); font-weight:600; }
+  .wb-hero .vk { margin-top:6px; font-size:0.68rem; text-transform:uppercase; letter-spacing:0.08em; color:var(--wb-mut); font-weight:700; }
+  .wb-hero .vs { margin-top:3px; font-size:0.7rem; color:var(--wb-mut); }
+
+  /* Alert hero */
+  .wb-alert { border:2px solid var(--wb-rose); border-radius:var(--wb-radius); padding:16px;
+    background:linear-gradient(135deg, rgba(244,63,94,.14), rgba(244,63,94,.04));
+    display:flex; gap:12px; align-items:center; }
+  .wb-alert .bang { flex:none; width:34px; height:34px; border-radius:8px; background:var(--wb-rose);
+    color:#fff; font-weight:900; font-size:1.15rem; display:flex; align-items:center; justify-content:center; }
+  .wb-alert .a-t { font-weight:800; color:var(--wb-num); font-size:0.95rem; line-height:1.2; }
+  .wb-alert .a-c { font-size:0.72rem; color:var(--wb-mut); margin-top:2px; }
+
+  /* Health badge (circular check) */
+  .wb-health { display:flex; align-items:center; gap:10px; }
+  .wb-health .hring { flex:none; width:44px; height:44px; border-radius:50%; border:3px solid var(--wb-mint);
+    display:flex; align-items:center; justify-content:center; color:var(--wb-mint); font-weight:900; font-size:1.1rem; }
+  .wb-health .h-t { font-weight:800; color:var(--wb-num); font-size:0.95rem; }
+
+  /* Gauges (semicircular SVG) */
+  .wb-gauges { display:grid; grid-template-columns:repeat(3, 1fr); gap:var(--wb-gap); }
+  .wb-gauge { text-align:center; padding:14px 8px; }
+  .wb-gauge .gk { font-size:0.66rem; text-transform:uppercase; letter-spacing:0.07em; color:var(--wb-mut); font-weight:800; margin-bottom:6px; }
+
+  /* Progress bars */
+  .wb-bar-row { display:flex; align-items:center; gap:10px; margin-bottom:9px; font-size:0.8rem; }
+  .wb-bar-label { width:32%; flex:none; color:var(--wb-mut); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .wb-bar-track { flex:1; height:8px; border-radius:6px; background:var(--wb-track); overflow:hidden; }
+  .wb-bar-fill { height:100%; border-radius:6px; background:linear-gradient(90deg,var(--wb-sky),#60a5fa); min-width:4px; }
+  .wb-bar-val { flex:none; width:2.2em; text-align:right; color:var(--wb-num); font-weight:700; font-variant-numeric:tabular-nums; }
+
+  /* Gradient avatar initials */
+  .wb-av { flex:none; width:30px; height:30px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-weight:800; font-size:0.72rem; color:#0b1020; }
+  .wb-av.p1 { background:linear-gradient(135deg,#fbbf24,#f97316); }
+  .wb-av.p2 { background:linear-gradient(135deg,#34d399,#10b981); }
+  .wb-av.p3 { background:linear-gradient(135deg,#7dd3fc,#38bdf8); }
+  .wb-av.p4 { background:linear-gradient(135deg,#c4b5fd,#818cf8); }
+
+  /* Leaderboard rows */
+  .wb-lb { display:flex; flex-direction:column; gap:9px; }
+  .wb-lb-row { display:flex; align-items:center; gap:9px; font-size:0.8rem; }
+  .wb-lb-name { flex:1; color:var(--wb-num); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .wb-lb-num { color:var(--wb-mut); font-size:0.72rem; font-variant-numeric:tabular-nums; }
+
+  /* Mini activity feed */
+  .wb-feed { display:flex; flex-direction:column; gap:10px; }
+  .wb-feed .fi { display:flex; align-items:flex-start; gap:9px; font-size:0.8rem; }
+  .wb-feed .fi .rt { font-size:0.68rem; color:var(--wb-mut); margin-top:2px; }
+
+  /* Live clock footer */
+  .ctl-footer { border-top:1px solid var(--noc-border); margin-top:1.6rem; padding:0.9rem 16px 0.1rem;
+    display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;
+    color:var(--wb-mut); font-size:0.76rem; }
+  .ctl-footer .clock { font-family:monospace; font-size:0.9rem; color:var(--wb-num);
+    font-variant-numeric:tabular-nums; letter-spacing:0.03em; }
+  .ctl-footer .clock b { color:var(--wb-sky); }
+
+  /* Slim header nav tabs */
+  .appbar { flex-wrap:wrap; }
+  .appbar .tabs { margin:0; background:transparent; border:none; padding:0; display:flex; align-items:center; }
+  .appbar .tab { padding:6px 12px; font-size:0.82rem; border-radius:8px; }
+  .appbar .tab.active { background:var(--noc-panel2); }
+  .appbar .tab.active::after { display:none; }
+  .appbar .tab .cnt { display:inline-flex; min-width:20px; height:18px; border-radius:9px; align-items:center;
+    justify-content:center; background:var(--noc-cyan); color:#0b1020; font-weight:800; font-size:.7rem; margin-left:4px; padding:0 5px; }
+  .appbar .tab.online::before { top:auto; }
+
+  @media (max-width: 1180px) { .wb { grid-template-columns:1fr 1fr; } .wb-col:last-child { grid-column:1/-1; } }
+  @media (max-width: 780px) { .wb { grid-template-columns:1fr; } .wb-gauges { grid-template-columns:1fr; } }
+  html[data-theme="light"] .ctl-footer { color:#64748b; } html[data-theme="light"] .ctl-footer .clock { color:#0f172a; }
 </style>
 
 </head>
  <body>
- <div class="appbar">
-   <div class="brand" onclick="navigate(['triage'])" title="Back to Triage console"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v11.0</span></div>
+<div class="appbar">
+   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v12.0</span></div>
+   <span class="appbar-tabs"></span>
+   <span class="spacer"></span>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
    </button>
    <button onclick="openPalette()" title="Command palette">
      <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M15 9l-3 6M9 9h.01M15 15h.01"/></svg>
-     Search <span class="kbd">Ctrl K</span>
+     <span class="pal-btn-label">Search</span> <span class="kbd">Ctrl K</span>
    </button>
-   <button class="pill" onclick="toggleDrawer()" title="Active diagnostic jobs">
-     <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6M15 16h6"/></svg>
-Active Jobs <span class="n" id="jobs-pill-count">0</span>
-    </button>
-    <button class="pill" onclick="openBrandingModal()" title="Custom branding settings">
-      <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>
-      Branding
-    </button>
-    <span class="spacer"></span>
-   <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
+   <button class="pill" onclick="openBrandingModal()" title="Custom branding settings">
+     <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>
+     Branding
+   </button>
+  <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
  </div>
  <div id="jobs-drawer" class="drawer">
    <div class="dh"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6"/></svg>Active Jobs
@@ -3224,14 +3312,6 @@ Active Jobs <span class="n" id="jobs-pill-count">0</span>
    </div>
  </div>
 <div class="container">
-    <div class="kpi-ribbon" id="kpi-ribbon">
-     <div class="kpi-card acc"><span class="k">System</span><span class="v">—</span></div>
-     <div class="kpi-card info"><span class="k">Platform</span><span class="v">—</span></div>
-     <div class="kpi-card warn"><span class="k">Uptime</span><span class="v">—</span></div>
-     <div class="kpi-card info"><span class="k">Memory</span><span class="v">—</span></div>
-     <div class="kpi-card acc"><span class="k">Playbooks</span><span class="v" id="kpi-play">—</span></div>
-     <div class="kpi-card danger"><span class="k">Tickets</span><span class="v" id="kpi-tickets">—</span></div>
-   </div>
    <div class="toolbar">
      <span class="label">Operator</span>
      <select id="op-select" class="op-select" onchange="setOperator(this.value)"></select>
@@ -3242,18 +3322,13 @@ Active Jobs <span class="n" id="jobs-pill-count">0</span>
        <button class="btn-small btn-ghost" onclick="downloadWindowsExe()" title="Download IT_Troubleshooter_Portable.exe">&#128187; Download Windows .exe</button>
     </div>
 
-   <div class="tabs">
-     <div class="tab active" id="tab-triage" onclick="showTab('triage')">Triage</div>
-     <div class="tab online" id="tab-probe" onclick="showTab('probe')">Live Probe</div>
-     <div class="tab" id="tab-analytics" onclick="showTab('analytics')">Analytics</div>
-     <div class="tab" id="tab-history" onclick="showTab('history')">Ticket History</div>
-     <div class="tab" id="tab-editor" onclick="showTab('editor')">Tree Editor</div>
-     <div class="tab" id="tab-quickref" onclick="showTab('quickref')">IT Quick Reference</div>
-   </div>
-
-  <div id="app"></div>
+   <div id="app"></div>
   <div id="toast" class="toast hidden"></div>
 </div>
+<footer class="ctl-footer">
+  <span><b>NOC Console</b> — 600 playbook library</span>
+  <span class="clock" id="foot-clock">--:--:-- <b>UTC</b></span>
+</footer>
 
 <script>
 let databank = [];
@@ -3291,14 +3366,18 @@ const STEP_OPTIONS = [
 ];
 
 async function init() {
+  buildNavTabs();
+  tickClock();
+  setInterval(tickClock, 1000);
   const res = await fetch('/api/databank');
   databank = await res.json();
+  const cc = catCountEl(); if (cc) cc.textContent = databank.length;
   populateOperatorSelect();
   loadSystemInfo();
-  refreshTickets().then(() => renderHome(''));
+  refreshTickets().then(() => renderWallboard());
   checkOllama();
   loadBrandingApp();
-  if (window.navigate && location.hash && location.hash !== '#/triage'){
+  if (window.navigate && location.hash && location.hash !== '#/wallboard'){
     window.navigate(location.hash.replace(/^#\/?/, '').split('/').filter(Boolean));
   }
 }
@@ -3385,9 +3464,8 @@ async function loadSystemInfo() {
     setCard(1, esc(d.os) + ' <small>· ' + esc(d.arch) + '</small>');
     setCard(2, fmtUptime(d.uptime_seconds));
     setCard(3, fmtBytes(d.memory_used) + ' <small>/ ' + fmtBytes(d.memory_sys) + '</small>');
-    const pl = document.getElementById('kpi-play'); if (pl) pl.innerHTML = esc(d.num_playbooks);
-    const tk = document.getElementById('kpi-tickets'); if (tk) tk.innerHTML = esc(d.total_tickets);
-  } catch(e) { /* KPI stays on placeholder when telemetry unavailable */ }
+    const cc = catCountEl(); if (cc && cc.textContent === '0') cc.textContent = esc(d.num_playbooks);
+  } catch(e) { /* telemetry unavailable */ }
 }
 function fmtUptime(sec) {
   if (!sec || sec < 0) return '—';
@@ -3446,16 +3524,50 @@ function populateOperatorSelect() {
 function persistOperators() { localStorage.setItem('knownOperators', JSON.stringify(knownOperators)); }
 
 function showTab(tab) {
-  ['triage','probe','analytics','history','editor','quickref'].forEach(t => {
-    document.getElementById('tab-'+t).classList.toggle('active', t === tab);
+  ['wallboard','catalog','probe','history','editor','quickref'].forEach(t => {
+    const el = document.getElementById('tab-'+t);
+    if (el) el.classList.toggle('active', t === tab);
   });
-  if (tab === 'triage') renderHome('');
+  if (tab === 'wallboard') renderWallboard();
+  else if (tab === 'catalog') renderHome('');
   else if (tab === 'probe') renderProbeTab();
-  else if (tab === 'analytics') renderAnalytics();
   else if (tab === 'history') renderHistory('');
   else if (tab === 'editor') { if (adminUnlocked) renderEditorList(); else ensureAdmin(null); }
   else if (tab === 'quickref') renderQuickRef('ports');
 }
+
+/* Build the slim header nav tabs (Wallboard, Playbooks, Active Jobs, Live Probe, Ticket History, Tree Editor, Quick Ref). */
+const NAV_TABS = [
+  ['wallboard', 'Wallboard', false, false],
+  ['catalog', 'Playbooks', 'cat-count', true],
+  ['jobs', 'Active Jobs', 'jobs-pill-count', false],
+  ['probe', 'Live Probe', false, true],
+  ['history', 'Ticket History', false, false],
+  ['editor', 'Tree Editor', false, false],
+  ['quickref', 'Quick Ref', false, false]
+];
+function buildNavTabs() {
+  const host = document.querySelector('.appbar-tabs');
+  if (!host) return;
+  host.innerHTML = '<div class="tabs">' + NAV_TABS.map(([id, label, cnt, online]) =>
+    '<div class="tab' + (id === 'jobs' ? ' js-tab' : '') + (online ? ' online' : '') +
+    '" id="tab-' + id + '"' +
+    (id === 'jobs' ? '' : ' onclick="showTab(\'' + id + '\')"') +
+    '>' + label +
+    (cnt ? ' <span class="cnt" id="' + cnt + '">0</span>' : '') +
+    '</div>').join('') + '</div>';
+  const jt = host.querySelector('.js-tab');
+  if (jt) jt.onclick = toggleDrawer;
+}
+function tickClock() {
+  const el = document.getElementById('foot-clock');
+  if (!el) return;
+  const now = new Date();
+  const p = n => String(n).padStart(2, '0');
+  el.innerHTML = p(now.getHours()) + ':' + p(now.getMinutes()) + ':' + p(now.getSeconds()) +
+    ' <b>' + now.toLocaleDateString('en-CA') + '</b>';
+}
+function catCountEl(){ return document.getElementById('cat-count'); }
 
 async function checkOllama() {
   const el = document.getElementById('ai-badge');
@@ -4404,6 +4516,132 @@ function nocQueueHtml(tix) {
   return '<div class="wall-card"><h3>&#128225; Live Ticket Queue <span class="hint">recent ' + (tix || []).length + ' tickets</span></h3>' +
     '<table class="queue-table"><thead><tr><th>ID</th><th>Subject</th><th>Source</th><th>Severity</th><th>Status</th></tr></thead>' +
     '<tbody>' + (rows || '<tr><td colspan="5" class="muted">No tickets recorded.</td></tr>') + '</tbody></table></div>';
+}
+
+/* ---------------- WALLBOARD: 3-column Bento NOC Command Wall ---------------- */
+// Render the default landing view: a dark bento wallboard with a playbook
+// coverage-by-domain rail, live diagnostic velocity gauges, an open-ticket
+// escalation alert hero, the live ticket & diagnostic queue table, and a tech
+// leaderboard with the operator clock + activity feed.
+function goCatalog(domain) {
+  if (typeof activeCategory !== 'undefined') activeCategory = domain || 'All';
+  if (typeof homeQuery !== 'undefined') homeQuery = '';
+  if (typeof showTab === 'function') showTab('catalog');
+  else if (typeof renderHome === 'function') renderHome('');
+}
+async function renderWallboard() {
+  const app = document.getElementById('app');
+  if (!app) return;
+  let a = null;
+  try {
+    const ar = await fetch('/api/analytics');
+    a = await ar.json();
+  } catch (e) { a = null; }
+  const tix = (typeof tickets !== 'undefined' && Array.isArray(tickets)) ? tickets : [];
+
+  const openCount = tix.filter(t => ((t.status || 'open').toLowerCase() !== 'resolved')).length;
+  const escCount = tix.filter(t => ((t.status || '').toLowerCase() === 'escalated')).length;
+  const resolvedCount = a ? (a.resolved_count || 0) : tix.filter(t => ((t.status || '').toLowerCase() === 'resolved')).length;
+  const totalCount = a ? (a.total_tickets || tix.length) : tix.length;
+  const resRate = a ? (a.resolution_rate || 0) : (totalCount ? (resolvedCount / totalCount * 100) : 0);
+  const avgSteps = a ? (a.average_steps_to_resolve || 3.8) : 3.8;
+  const weeklyVelocity = Math.max(0, Math.min(100, resolvedCount ? (resolvedCount / Math.max(1, totalCount) * 160) : 0));
+
+  // Domain coverage bars (clickable -> catalog)
+  const cats = categories();
+  const catEntries = Object.keys(cats).sort((p, q) => cats[q] - cats[p]).slice(0, 8);
+  const catMax = Math.max.apply(null, catEntries.map(c => cats[c]).concat([1]));
+  const covBars = catEntries.map(c =>
+    '<div class="wb-bar-row" style="cursor:pointer;font-size:.72rem" onclick="goCatalog(\'' + esc(c) + '\')" title="Open catalog filtered to ' + esc(c) + '">' +
+      '<span class="wb-bar-label" style="width:40%">' + esc(c) + '</span>' +
+      '<span class="wb-bar-track"><span class="wb-bar-fill" style="width:' + (cats[c] / catMax * 100) + '%"></span></span>' +
+      '<span class="wb-bar-val">' + cats[c] + '</span>' +
+    '</div>').join('');
+
+  // Left rail cards
+  const left =
+    '<div class="wb-col">' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Playbook Coverage by Domain</div>' +
+        (covBars || '<div class="muted">No playbooks loaded.</div>') +
+      '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-mint)"></span>Diagnostic Velocity</div>' +
+        '<div class="wb-gauges">' +
+          gaugeSVG('Avg Steps to Solve', Math.min(100, avgSteps / 7 * 100), '#38bdf8', avgSteps.toFixed(1) + ' steps') +
+          gaugeSVG('Weekly Resolved', Math.round(weeklyVelocity), '#10b981', resolvedCount + ' resolved') +
+        '</div>' +
+      '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>First-Contact Resolution</div>' +
+        '<div class="wb-gauges">' + gaugeSVG('First-Contact Resolve', Math.round(resRate), '#f59e0b', resRate.toFixed(1) + '%') + '</div>' +
+        (openCount > 0
+          ? '<div class="wb-alert" style="margin-top:12px"><span class="bang">!</span>' +
+            '<div><div class="a-t">' + openCount + ' open / ' + escCount + ' escalated tickets need action</div>' +
+            '<div class="a-c">Review the queue below or open Ticket History.</div></div></div>'
+          : '<div class="wb-health" style="margin-top:12px"><span class="hring">&#10003;</span>' +
+            '<div><div class="h-t">All clear — no open tickets</div><div class="a-c">Queue is up to date.</div></div></div>')
+      '</div>' +
+    '</div>';
+
+  // Center: Live Ticket & Diagnostic Queue
+  const sevCls = (s) => { const x = ((s || '').toUpperCase()); return x.indexOf('P1') === 0 ? 'sev-hi' : (x.indexOf('P2') === 0 ? 'sev-md' : (x.indexOf('P4') === 0 ? 'sev-lo' : 'sev-md')); };
+  const stCls = (s) => { const x = (s || '').toLowerCase(); return x === 'resolved' ? 'st-resolved' : (x === 'escalated' ? 'st-escalated' : 'st-open'); };
+  const rows = tix.slice(0, 8).map(t =>
+    '<tr><td class="sen">' + esc(t.id || '') + '</td>' +
+    '<td>' + esc(t.symptom || '') + '</td>' +
+    '<td class="tier">' + esc((t.source || t.tree_id || '')) + '</td>' +
+    '<td><span class="sev-pill ' + sevCls(t.severity || (t.tree_id || '')) + '">' + esc((t.severity || 'P3')) + '</span></td>' +
+    '<td><span class="st-pill ' + stCls(t.status) + '">' + esc(t.status || 'open') + '</span></td></tr>').join('');
+  const center =
+    '<div class="wb-card">' +
+      '<div class="wb-h"><span class="dot" style="background:var(--wb-rose)"></span>Live Ticket &amp; Diagnostic Queue <span style="margin-left:auto">' + totalCount + ' total</span></div>' +
+      '<table class="queue-table"><thead><tr><th>ID</th><th>Subject / Symptom</th><th>Tier</th><th>Severity</th><th>Status</th></tr></thead>' +
+      '<tbody>' + (rows || '<tr><td colspan="5" class="muted">No tickets recorded.</td></tr>') + '</tbody></table>' +
+    '</div>' +
+    '<div class="wb-card" style="margin-top:var(--wb-gap)">' +
+      '<div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Queue Health</div>' +
+      '<div class="wb-gauges">' +
+        gaugeSVG('Resolved', Math.max(0, Math.min(100, totalCount ? (resolvedCount / totalCount * 100) : 0)), '#10b981', resolvedCount + '/' + totalCount) +
+        gaugeSVG('Escalated', Math.max(0, Math.min(100, a ? (a.escalation_rate || 0) : (totalCount ? (escCount / totalCount * 100) : 0))), '#f43f5e', escCount + ' escalated') +
+        gaugeSVG('Open', Math.max(0, Math.min(100, totalCount ? (openCount / totalCount * 100) : 0)), '#38bdf8', openCount + ' open') +
+      '</div>' +
+    '</div>';
+
+  // Right: leaderboard + clock + activity feed
+  const lb = (typeof techLeaderboard === 'function') ? techLeaderboard(tix, 5)
+    : '<div class="muted">No data yet.</div>';
+  const feedEntries = (auditLog || []).slice(-4).reverse().map(m =>
+    '<div class="fi"><span class="dot" style="width:6px;height:6px;margin-top:5px;flex:none;background:var(--wb-sky)"></span>' +
+    '<div><div>' + esc(String(m).replace(/\[[^\]]*\]\s*/, '')) + '</div><div class="rt">' + esc(String(m).match(/^\[[^\]]*\]/)?.[0] || '') + '</div></div></div>').join('');
+  const right =
+    '<div class="wb-col">' +
+      '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>Live NOC Clock</div>' +
+        '<div style="font-size:1.9rem;font-weight:800;color:var(--wb-num);font-variant-numeric:tabular-nums;letter-spacing:.01em;text-align:center" id="wb-clock">' +
+          String(new Date().getHours()).padStart(2,'0') + ':' + String(new Date().getMinutes()).padStart(2,'0') +
+        '</div>' +
+        '<div style="text-align:center;font-size:.72rem;color:var(--wb-mut)" id="wb-clock-date">' + new Date().toLocaleDateString('en-CA') + '</div>' +
+      '</div>' +
+      '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-mint)"></span>Tech Leaderboard</div>' +
+        '<div class="wb-lb">' + lb + '</div>' +
+      '</div>' +
+      '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Recent Operator Activity</div>' +
+        '<div class="wb-feed">' + (feedEntries || '<div class="muted">No activity yet.</div>') + '</div>' +
+      '</div>' +
+    '</div>';
+
+  app.innerHTML = '<div class="wb wb-theme">' + left + center + right + '</div>';
+  const wclk = document.getElementById('wb-clock');
+  const wclkDate = document.getElementById('wb-clock-date');
+  if (wclk && wclkDate) {
+    try { clearInterval(window.__wbClockInt); } catch (e) {}
+    window.__wbClockInt = setInterval(function(){
+      const n = new Date();
+      const p = x => String(x).padStart(2,'0');
+      wclk.textContent = p(n.getHours()) + ':' + p(n.getMinutes()) + ':' + p(n.getSeconds());
+      wclkDate.textContent = n.toLocaleDateString('en-CA');
+    }, 1000);
+  }
 }
 
 /* ---------------- COMMAND CENTER: ANALYTICS + AI MATCHER ---------------- */
@@ -6234,7 +6472,7 @@ function bookPlaybook(t) {
   return html;
 }
 
-showTab('triage');
+showTab('wallboard');
 </script>
 <script>
 /* ================= 2026 App Shell: theme, router, Active Jobs, palette ================= */
@@ -6275,9 +6513,9 @@ showTab('triage');
   function buildPaletteItems(){
     palItems = [];
     // pages
-    [['triage','Triage Console','Home view'],['probe','Live Probe','Network diagnostics tab'],
-     ['analytics','Analytics','Ticket analytics dashboard'],['tickets','Ticket History','Saved tickets journal'],
-     ['reference','IT Quick Reference','Ports/CLI reference']].forEach(p => {
+    [['wallboard','NOC Wallboard','3-column command wall'],['catalog','Playbook Catalog','Browse / search the library'],
+     ['probe','Live Probe','Network diagnostics tab'],['history','Ticket History','Saved tickets journal'],
+     ['quickref','IT Quick Reference','Ports/CLI reference']].forEach(p => {
       palItems.push(palRow('page', p[1], p[2], function(){ navigate([p[0]]); }));
     });
     // jobs
@@ -6458,20 +6696,20 @@ showTab('triage');
   };
 
 /* --- hash router with back/forward support --- */
-  const ROUTE_TAB = { triage:'triage', probe:'probe', analytics:'analytics', tickets:'history', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log' };
+  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log' };
   let _navFromRouter = false;
   window.navigate = function(parts){
-    const seg = parts && parts.length ? parts : ['triage'];
+    const seg = parts && parts.length ? parts : ['wallboard'];
     const first = seg[0];
     let hash;
     if (first === 'workspace'){
-      hash = seg[1] ? '#/workspace/' + encodeURIComponent(seg[1]) : '#/triage';
+      hash = seg[1] ? '#/workspace/' + encodeURIComponent(seg[1]) : '#/wallboard';
     } else if (first === 'field-log'){
       hash = seg[1] ? '#/field-log/' + encodeURIComponent(seg[1]) : '#/field-log';
     } else if (ROUTE_TAB[first]){
       hash = '#/' + first;
     } else {
-      hash = '#/triage';
+      hash = '#/wallboard';
     }
     if (location.hash === hash){
       // same route: hashchange will not fire, dispatch directly
@@ -6489,17 +6727,17 @@ showTab('triage');
       const j = activeJobs.find(x => x.treeId === id);
       if (j) startSelectedJob(id);
       else if (typeof startTree==='function') startTree(id);
-      else if (typeof showTab==='function') showTab('triage');
+      else if (typeof showTab==='function') showTab('wallboard');
       return;
     }
     if (first === 'field-log'){
       const fid = decodeURIComponent(parts[1] || '');
       if (fid && typeof renderFieldRepairForm === 'function') renderFieldRepairForm(fid);
-      else if (typeof showTab === 'function') showTab('triage');
+      else if (typeof showTab === 'function') showTab('wallboard');
       if (_syncTabs) _syncTabs('field-log');
       return;
     }
-    const tab = ROUTE_TAB[first] || 'triage';
+    const tab = ROUTE_TAB[first] || 'wallboard';
     if (typeof showTab==='function') showTab(tab);
     if (_syncTabs) _syncTabs(tab);
   }
@@ -6532,7 +6770,7 @@ showTab('triage');
   }
   function wsShellRerender(){} 
   window.syncRoute = function(tab){
-    const map = { triage:'triage', probe:'probe', analytics:'analytics', history:'tickets', editor:'editor', quickref:'reference' };
+    const map = { wallboard:'wallboard', catalog:'catalog', probe:'probe', history:'history', editor:'editor', quickref:'quickref' };
     const h = map[tab];
     if (h && location.hash !== '#/'+h){ try{ history.replaceState(null, '', '#/'+h); }catch(e){} }
   };
@@ -6541,17 +6779,17 @@ showTab('triage');
   window.showTab = function(tab){
     _syncTabs = tab;
     if (_origShowTab) _origShowTab(tab);
-    if (tab === 'triage' || tab === 'probe' || tab === 'analytics' || tab === 'history' || tab === 'editor' || tab === 'quickref'){
+    if (tab === 'wallboard' || tab === 'catalog' || tab === 'probe' || tab === 'history' || tab === 'editor' || tab === 'quickref'){
       if (location.hash !== ROUTE_HASH[tab]) { try{ history.replaceState(null, '', ROUTE_HASH[tab]); }catch(e){} }
     }
     _syncTabs = null;
   };
-  const ROUTE_HASH = { triage:'#/triage', probe:'#/probe', analytics:'#/analytics', history:'#/tickets', editor:'#/editor', quickref:'#/reference' };
+  const ROUTE_HASH = { wallboard:'#/wallboard', catalog:'#/catalog', probe:'#/probe', history:'#/history', editor:'#/editor', quickref:'#/quickref' };
   window.addEventListener('hashchange', function(){
     _navFromRouter = false;
     const h = (location.hash || '').replace(/^#\/?/, '');
     const parts = h.split('/').filter(Boolean);
-    _dispatchRoute(parts && parts.length ? parts : ['triage']);
+    _dispatchRoute(parts && parts.length ? parts : ['wallboard']);
   });
 
   /* --- keyboard shortcuts --- */
