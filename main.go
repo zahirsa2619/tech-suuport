@@ -3194,7 +3194,7 @@ const htmlUI = `<!DOCTYPE html>
     --wb-num:#f8fafc; --wb-mut:#94a3b8; --wb-track:#1e293b;
     --wb-sky:#38bdf8; --wb-mint:#10b981; --wb-rose:#f43f5e; --wb-amber:#f59e0b;
   }
-  .wb { display:grid; grid-template-columns:1.05fr 1.65fr 0.95fr; gap:var(--wb-gap); align-items:stretch; margin-top:0.4rem; }
+  .wb { display:grid; grid-template-columns:1.05fr 1.65fr 0.95fr; gap:16px; width:100%; box-sizing:border-box; align-items:stretch; margin-top:0.4rem; }
   html[data-theme="light"] .wb { --wb-bg:#f1f5f9; --wb-card:#ffffff; --wb-num:#0f172a; --wb-mut:#64748b; --wb-track:#e2e8f0; }
   .wb-card { background:var(--wb-card); padding:16px 16px; display:flex; flex-direction:column;
     border-radius:var(--wb-radius); box-shadow:0 10px 26px rgba(0,0,0,.22); min-height:0; }
@@ -3275,8 +3275,8 @@ const htmlUI = `<!DOCTYPE html>
     justify-content:center; background:var(--noc-cyan); color:#0b1020; font-weight:800; font-size:.7rem; margin-left:4px; padding:0 5px; }
   .appbar .tab.online::before { top:auto; }
 
-  @media (max-width: 1180px) { .wb { grid-template-columns:1fr 1fr; } .wb-col:last-child { grid-column:1/-1; } }
-  @media (max-width: 780px) { .wb { grid-template-columns:1fr; } .wb-gauges { grid-template-columns:1fr; } }
+  @media (max-width: 1024px) { .wb { grid-template-columns:1fr 1fr; } .wb-col:last-child { grid-column:1/-1; } }
+  @media (max-width: 720px) { .wb { grid-template-columns:1fr; } .wb-gauges { grid-template-columns:1fr; } }
   html[data-theme="light"] .ctl-footer { color:#64748b; } html[data-theme="light"] .ctl-footer .clock { color:#0f172a; }
 </style>
 
@@ -3369,19 +3369,27 @@ async function init() {
   buildNavTabs();
   tickClock();
   setInterval(tickClock, 1000);
-  const res = await fetch('/api/databank');
-  databank = await res.json();
-  const cc = catCountEl(); if (cc) cc.textContent = databank.length;
+  const settled = await Promise.allSettled([
+    fetch('/api/databank'),
+    fetch('/api/tickets')
+  ]);
+  if (settled[0].status === 'fulfilled') {
+    try { databank = (await settled[0].value.json()) || []; } catch (e) { databank = []; }
+    const cc = catCountEl(); if (cc) cc.textContent = databank.length;
+  }
+  if (settled[1].status === 'fulfilled') {
+    try { tickets = (await settled[1].value.json()) || []; } catch (e) { tickets = []; }
+  }
   populateOperatorSelect();
   loadSystemInfo();
-  refreshTickets().then(() => renderWallboard());
+  renderWallboard();
   checkOllama();
   loadBrandingApp();
+  Promise.allSettled([fetch('/api/system'), fetch('/api/branding'), fetch('/api/ollama/status')]);
   if (window.navigate && location.hash && location.hash !== '#/wallboard'){
     window.navigate(location.hash.replace(/^#\/?/, '').split('/').filter(Boolean));
   }
 }
-init();
 
 /* ===== Custom Branding (admin) + Windows download ===== */
 let currentBrand = null;
@@ -4594,17 +4602,19 @@ async function renderWallboard() {
     '<td><span class="sev-pill ' + sevCls(t.severity || (t.tree_id || '')) + '">' + esc((t.severity || 'P3')) + '</span></td>' +
     '<td><span class="st-pill ' + stCls(t.status) + '">' + esc(t.status || 'open') + '</span></td></tr>').join('');
   const center =
-    '<div class="wb-card">' +
-      '<div class="wb-h"><span class="dot" style="background:var(--wb-rose)"></span>Live Ticket &amp; Diagnostic Queue <span style="margin-left:auto">' + totalCount + ' total</span></div>' +
-      '<table class="queue-table"><thead><tr><th>ID</th><th>Subject / Symptom</th><th>Tier</th><th>Severity</th><th>Status</th></tr></thead>' +
-      '<tbody>' + (rows || '<tr><td colspan="5" class="muted">No tickets recorded.</td></tr>') + '</tbody></table>' +
-    '</div>' +
-    '<div class="wb-card" style="margin-top:var(--wb-gap)">' +
-      '<div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Queue Health</div>' +
-      '<div class="wb-gauges">' +
-        gaugeSVG('Resolved', Math.max(0, Math.min(100, totalCount ? (resolvedCount / totalCount * 100) : 0)), '#10b981', resolvedCount + '/' + totalCount) +
-        gaugeSVG('Escalated', Math.max(0, Math.min(100, a ? (a.escalation_rate || 0) : (totalCount ? (escCount / totalCount * 100) : 0))), '#f43f5e', escCount + ' escalated') +
-        gaugeSVG('Open', Math.max(0, Math.min(100, totalCount ? (openCount / totalCount * 100) : 0)), '#38bdf8', openCount + ' open') +
+    '<div class="wb-col">' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-rose)"></span>Live Ticket &amp; Diagnostic Queue <span style="margin-left:auto">' + totalCount + ' total</span></div>' +
+        '<table class="queue-table"><thead><tr><th>ID</th><th>Subject / Symptom</th><th>Tier</th><th>Severity</th><th>Status</th></tr></thead>' +
+        '<tbody>' + (rows || '<tr><td colspan="5" class="muted">No tickets recorded.</td></tr>') + '</tbody></table>' +
+      '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Queue Health</div>' +
+        '<div class="wb-gauges">' +
+          gaugeSVG('Resolved', Math.max(0, Math.min(100, totalCount ? (resolvedCount / totalCount * 100) : 0)), '#10b981', resolvedCount + '/' + totalCount) +
+          gaugeSVG('Escalated', Math.max(0, Math.min(100, a ? (a.escalation_rate || 0) : (totalCount ? (escCount / totalCount * 100) : 0))), '#f43f5e', escCount + ' escalated') +
+          gaugeSVG('Open', Math.max(0, Math.min(100, totalCount ? (openCount / totalCount * 100) : 0)), '#38bdf8', openCount + ' open') +
+        '</div>' +
       '</div>' +
     '</div>';
 
@@ -4621,6 +4631,11 @@ async function renderWallboard() {
           String(new Date().getHours()).padStart(2,'0') + ':' + String(new Date().getMinutes()).padStart(2,'0') +
         '</div>' +
         '<div style="text-align:center;font-size:.72rem;color:var(--wb-mut)" id="wb-clock-date">' + new Date().toLocaleDateString('en-CA') + '</div>' +
+      '</div>' +
+      '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>SLA Score</div>' +
+        '<div style="display:flex;justify-content:center">' +
+          gaugeSVG('SLA Compliance', Math.min(100, (totalCount ? (resolvedCount + escCount) / totalCount * 100 : 100)), '#f59e0b', Math.round(totalCount ? (resolvedCount + escCount) / totalCount * 100 : 100) + '%') +
+        '</div>' +
       '</div>' +
       '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-mint)"></span>Tech Leaderboard</div>' +
         '<div class="wb-lb">' + lb + '</div>' +
@@ -6819,6 +6834,8 @@ showTab('wallboard');
   /* refresh the jobs pill after initial render */
   if (typeof window.DOMContentLoaded_Jobs != 'undefined' || !document.querySelector || document.readyState === 'complete') saveJobs();
 })();
+
+init();
 </script>
 </body>
 </html>`
