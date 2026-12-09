@@ -26,7 +26,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v10.0"
+const APP_VERSION = "v11.0"
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -2484,7 +2484,7 @@ const htmlUI = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <title>Offline IT Troubleshooter (CompTIA Tech+)</title>
 <style>
-  body { font-family: system-ui, -apple-system, sans-serif; background: #0c1220; color: #f8fafc; margin: 0; padding: 0 0 3rem; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0d1127; color: #f8fafc; margin: 0; padding: 0 0 3rem; }
   .container { max-width: 1640px; width: 96%; margin: 0 auto; }
   /* --- Command Center Header (logo/title re-used by terminal windows) --- */
   .cmd-logo { width:44px; height:44px; border-radius:10px; background:linear-gradient(135deg,#0ea5e9,#6366f1); display:flex; align-items:center; justify-content:center; font-weight:800; color:#0c1220; font-size:1.2rem; flex-shrink:0; }
@@ -2492,9 +2492,9 @@ const htmlUI = `<!DOCTYPE html>
   .cmd-title span { color:#0ea5e9; }
   .cmd-sub { color:#64748b; font-size:0.82rem; margin-top:2px; }
   .kpi-ribbon { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:0.9rem 0 1rem; }
-  .kpi-card { background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.06); border-radius:12px;
+  .kpi-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px;
     padding:0.75rem 0.95rem; display:flex; flex-direction:column; gap:3px; position:relative; overflow:hidden; }
-  .kpi-card::before { content:''; position:absolute; top:0; left:0; right:0; height:1px; background:rgba(255,255,255,0.08); }
+  .kpi-card::before { content:''; position:absolute; top:0; left:0; right:0; height:1px; background:rgba(99,102,241,0.20); }
   .kpi-card .k { font-size:11px; text-transform:uppercase; letter-spacing:0.08em; color:#94a3b8; font-weight:600; }
   .kpi-card .v { font-size:1.45rem; font-weight:700; color:#f8fafc; line-height:1.1; font-variant-numeric:tabular-nums; letter-spacing:-0.01em; }
   .kpi-card .v small { font-size:0.7rem; color:#64748b; font-weight:600; }
@@ -2508,19 +2508,19 @@ const htmlUI = `<!DOCTYPE html>
   html[data-theme="light"] .kpi-card .v { color:#0f172a; }
   h1 { color: #38bdf8; margin-bottom: 0.25rem; }
   .subtitle { color: #94a3b8; margin-bottom: 1.5rem; }
-  .tabs { display: inline-flex; align-items:center; gap: 4px; margin-bottom: 1.4rem; background: rgba(15,23,42,0.6); padding: 4px; border-radius: 11px; border:1px solid rgba(255,255,255,0.06); }
+  .tabs { display: inline-flex; align-items:center; gap: 4px; margin-bottom: 1.4rem; background:#161c3a; padding: 4px; border-radius: 12px; border:1px solid rgba(99,102,241,0.14); }
   html[data-theme="light"] .tabs { background: rgba(15,23,42,0.05); border-color:rgba(15,23,42,0.08); }
   .tab { padding: 8px 18px; background: transparent; color: #cbd5e1; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size:0.9rem; position:relative; transition: background .15s ease, color .15s ease; }
   .tab:hover { color:#e2e8f0; background: rgba(255,255,255,0.04); }
-  .tab.active { background: #1e293b; color: #ffffff; box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 2px 10px rgba(0,0,0,.25); }
+  .tab.active { background: #22294d; color: #ffffff; box-shadow: inset 0 1px 0 rgba(129,140,248,.22), 0 2px 10px rgba(0,0,0,.25); }
   .tab.active::after { content:''; position:absolute; left:20%; right:20%; bottom:-4px; height:2px; border-radius:2px;
     background: linear-gradient(90deg,#38bdf8,#818cf8); opacity:.7; }
   html[data-theme="light"] .tab.active { background:#ffffff; color:#0f172a; box-shadow:0 4px 14px rgba(15,23,42,.12); }
-  input[type="text"], textarea, select { width: 100%; padding: 12px; font-size: 0.95rem; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #fff; box-sizing: border-box; margin-bottom: 0.9rem; font-family: inherit; }
+  input[type="text"], textarea, select { width: 100%; padding: 12px; font-size: 0.95rem; border-radius: 8px; border: 1px solid rgba(99,102,241,0.18); background: #161c3a; color: #fff; box-sizing: border-box; margin-bottom: 0.9rem; font-family: inherit; }
   textarea { font-family: monospace; }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 1.5rem; margin-bottom: 1rem; }
+  .card { background: #161c3a; border: 1px solid rgba(99,102,241,0.14); border-radius: 14px; padding: 1.5rem; margin-bottom: 1rem; }
   .tree-item { cursor: pointer; transition: 0.15s; }
-  .tree-item:hover { border-color: #38bdf8; background: #263349; }
+  .tree-item:hover { border-color: #38bdf8; background: #1e2440; }
   .badge { display: inline-block; background: #0284c7; color: #fff; font-size: 0.75rem; padding: 3px 8px; border-radius: 4px; font-weight: bold; margin-bottom: 0.5rem; }
   .badge-success { background: #10b981; color: #064e3b; }
   .badge-p1 { background: #ef4444; color: #fff; }
@@ -2529,22 +2529,22 @@ const htmlUI = `<!DOCTYPE html>
   .badge-p4 { background: #64748b; color: #fff; }
   .badge-sev { margin-right: 6px; }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 1rem; }
-  .pill { padding: 7px 14px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; border-radius: 20px; cursor: pointer; font-size: 0.85rem; user-select: none; }
+  .pill { padding: 7px 14px; background: #161c3a; color: #cbd5e1; border: 1px solid rgba(99,102,241,0.18); border-radius: 20px; cursor: pointer; font-size: 0.85rem; user-select: none; }
   .pill.active { background: #38bdf8; color: #0f172a; border-color: #38bdf8; }
   .copy-btn { background: #0ea5e9; color: #fff; border: none; border-radius: 4px; padding: 4px 10px; font-size: 0.75rem; cursor: pointer; margin-left: 8px; }
   .copy-btn:hover { background: #0284c7; }
   .cmd-block { background: #0f172a; border: 1px solid #334155; border-left: 4px solid #10b981; border-radius: 6px; padding: 10px 12px; margin: 0.4rem 0; font-family: monospace; display: flex; align-items: center; justify-content: space-between; gap: 10px; word-break: break-all; }
   .expected { color: #a5f3fc; font-size: 0.85rem; }
-  .choice-btn { display:block; width:100%; text-align:left; background:#1e293b; color:#f8fafc; border:1px solid #334155; border-radius:8px; padding:12px 14px; margin:0.45rem 0; cursor:pointer; font-size:0.95rem; }
-  .choice-btn:hover { border-color:#38bdf8; background:#263349; }
+  .choice-btn { display:block; width:100%; text-align:left; background:#161c3a; color:#f8fafc; border:1px solid rgba(99,102,241,0.18); border-radius:12px; padding:12px 14px; margin:0.45rem 0; cursor:pointer; font-size:0.95rem; }
+  .choice-btn:hover { border-color:#38bdf8; background:#1e2440; }
   .step-back { position: sticky; top: 12px; float: right; }
   .quick-nav { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:1rem; }
-  .quick-nav button { background:#1e293b; color:#e2e8f0; border:1px solid #334155; }
+  .quick-nav button { background:#161c3a; color:#e2e8f0; border:1px solid rgba(99,102,241,0.18); }
   .quick-nav button.active { background:#38bdf8; color:#0f172a; }
   table.ref { width:100%; border-collapse:collapse; margin-bottom:1rem; }
-  table.ref th, table.ref td { text-align:left; border:1px solid #334155; padding:7px 10px; font-size:0.88rem; }
-  table.ref th { background:#1e293b; color:#7dd3fc; }
-  table.ref tr:nth-child(even) td { background:#16213a; }
+  table.ref th, table.ref td { text-align:left; border:1px solid rgba(99,102,241,0.18); padding:7px 10px; font-size:0.88rem; }
+  table.ref th { background:#22294d; color:#7dd3fc; }
+  table.ref tr:nth-child(even) td { background:#1a2140; }
   .calcio { display:flex; gap:12px; align-items:flex-end; flex-wrap:wrap; }
   .step-label { color: #38bdf8; font-weight: bold; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; }
   .instruction { background: #0f172a; padding: 12px; border-left: 4px solid #38bdf8; margin: 1rem 0; color: #cbd5e1; font-family: monospace; white-space: pre-wrap; }
@@ -2582,7 +2582,7 @@ const htmlUI = `<!DOCTYPE html>
   .row { display: flex; gap: 10px; }
   .row > div { flex: 1; }
   .hidden { display: none; }
-  .toast { position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid #38bdf8; color: #f8fafc; padding: 14px 20px; border-radius: 8px; z-index: 100; font-weight: bold; }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: #161c3a; border: 1px solid #38bdf8; color: #f8fafc; padding: 14px 20px; border-radius: 12px; z-index: 100; font-weight: bold; }
   .err { color: #fca5a5; }
   pre.trail { background: #0f172a; color: #cbd5e1; padding: 12px; border-radius: 6px; font-size: 0.85rem; white-space: pre-wrap; max-height: 300px; overflow: auto; }
 
@@ -2595,14 +2595,14 @@ const htmlUI = `<!DOCTYPE html>
   .toolbar .ai-badge { font-size:0.7rem; color:#a5f3fc; background:#0f172a; border:1px solid #334155; padding:3px 8px; border-radius:12px; }
   .tab.online { color:#7dd3fc; } .tab.online::before { content:''; display:inline-block; width:7px; height:7px; border-radius:50%;
     background:#10b981; margin-right:6px; vertical-align:middle; box-shadow:0 0 8px rgba(16,185,129,.8); }
-  .probe-panel { background:#0f172a; border:1px solid #334155; border-radius:10px; padding:1.2rem; margin-bottom:1rem; }
+  .probe-panel { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1.2rem; margin-bottom:1rem; }
   .probe-panel h3 { margin-top:0; color:#38bdf8; }
   .probe-row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   .probe-row input { flex:2; min-width:200px; }
   .probe-row select { width:auto; min-width:140px; }
   .probe-row button { flex:0 0 auto; margin:0; }
   .probe-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px; margin-top:1rem; }
-  .probe-card { background:#1e293b; border:1px solid #334155; border-radius:8px; padding:0.75rem; text-align:center; }
+  .probe-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:12px; padding:0.75rem; text-align:center; }
   .probe-card .k { color:#94a3b8; font-size:0.75rem; text-transform:uppercase; letter-spacing:0.03em; }
   .probe-card .v { font-size:1.35rem; font-weight:bold; margin-top:4px; }
   .probe-card .s { font-size:0.8rem; color:#cbd5e1; }
@@ -2610,14 +2610,72 @@ const htmlUI = `<!DOCTYPE html>
   .probe-notes { margin-top:0.75rem; color:#94a3b8; font-size:0.85rem; }
   .attach-btn { margin-top:0.9rem; }
   .analytics-stats { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:12px; margin-bottom:1.2rem; }
-  .stat-card { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:1rem; text-align:center; }
+  .stat-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1rem; text-align:center; }
   .stat-card .v { font-size:1.8rem; font-weight:bold; color:#38bdf8; }
   .stat-card .k { color:#94a3b8; font-size:0.8rem; text-transform:uppercase; }
   .bar-row { display:flex; align-items:center; gap:10px; margin:0.4rem 0; }
   .bar-label { flex:0 0 25%; color:#cbd5e1; font-size:0.85rem; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .bar-track { flex:1; background:#0f172a; border:1px solid #334155; border-radius:6px; height:22px; overflow:hidden; }
+  .bar-track { flex:1; background:#0a0e1f; border:1px solid rgba(99,102,241,0.18); border-radius:6px; height:22px; overflow:hidden; }
   .bar-fill { height:100%; background:linear-gradient(90deg,#38bdf8,#0ea5e9); border-radius:6px; }
   .bar-val { flex:0 0 40px; font-size:0.85rem; color:#e2e8f0; }
+  /* --- NOC Wallboard widgets: hero KPIs, SVG gauges, queue, leaderboard --- */
+  .noc-wall { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin:1.2rem 0; }
+  .hero-kpi { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1rem 1.1rem;
+    position:relative; overflow:hidden; display:flex; flex-direction:column; gap:2px; }
+  .hero-kpi::before { content:''; position:absolute; top:0; left:0; right:0; height:2px;
+    background:linear-gradient(90deg,#38bdf8,#818cf8); opacity:.75; }
+  .hero-kpi .k { font-size:11px; text-transform:uppercase; letter-spacing:0.09em; color:#94a3b8; font-weight:700; }
+  .hero-kpi .v { font-size:2rem; font-weight:800; color:#f8fafc; line-height:1.15; font-variant-numeric:tabular-nums; letter-spacing:-0.02em; }
+  .hero-kpi .v small { font-size:0.8rem; color:#64748b; font-weight:600; margin-left:3px; }
+  .hero-kpi .s { font-size:0.78rem; color:#64748b; }
+  .hero-kpi .pill-corner { position:absolute; top:10px; right:10px; font-size:0.68rem; font-weight:800;
+    padding:3px 9px; border-radius:20px; text-transform:uppercase; letter-spacing:0.05em; }
+  .pill-corner.good { background:rgba(16,185,129,.16); color:#34d399; border:1px solid rgba(16,185,129,.35); }
+  .pill-corner.crit { background:rgba(244,63,94,.16); color:#fb7185; border:1px solid rgba(244,63,94,.35); }
+  .pill-corner.warn { background:rgba(245,158,11,.16); color:#fbbf24; border:1px solid rgba(245,158,11,.35); }
+  .pill-corner.info { background:rgba(56,189,248,.16); color:#7dd3fc; border:1px solid rgba(56,189,248,.35); }
+  .noc-gauges { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin:0 0 1.2rem; }
+  .gauge-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:0.8rem 1rem; text-align:center; }
+  .gauge-card .k { color:#94a3b8; font-size:11px; text-transform:uppercase; letter-spacing:0.08em; font-weight:700; }
+  .gauge-wrap { position:relative; display:inline-block; }
+  .gauge-wrap svg { display:block; }
+  .gauge-val { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .gauge-pct { font-size:1.6rem; font-weight:800; color:#f8fafc; line-height:1; font-variant-numeric:tabular-nums; }
+  .gauge-cap { position:absolute; right:0; bottom:-2px; font-size:0.72rem; color:#64748b; }
+  .gauge-cap .cap { color:#38bdf8; font-weight:700; }
+  .noc-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:14px; margin:0 0 1.2rem; }
+  .wall-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1rem 1.1rem; }
+  .wall-card h3 { margin:0 0 0.6rem; color:#f8fafc; font-size:0.95rem; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .wall-card h3 .hint { font-size:0.72rem; color:#64748b; font-weight:600; }
+  .queue-table { width:100%; border-collapse:collapse; font-size:0.82rem; }
+  .queue-table th { color:#94a3b8; font-size:0.7rem; text-transform:uppercase; letter-spacing:0.05em; text-align:left;
+    padding:0.35rem 0.5rem; border-bottom:1px solid rgba(99,102,241,0.16); font-weight:700; }
+  .queue-table td { padding:0.42rem 0.5rem; border-bottom:1px solid rgba(255,255,255,0.04); color:#e2e8f0; }
+  .queue-table tr:hover td { background:rgba(99,102,241,0.06); }
+  .queue-table .sen { color:#7dd3fc; font-weight:700; }
+  .queue-table .tier { font-size:0.68rem; color:#94a3b8; }
+  .sev-pill { display:inline-block; font-size:0.66rem; font-weight:800; padding:2px 8px; border-radius:12px; text-transform:uppercase; }
+  .sev-pill.sev-hi { background:rgba(244,63,94,.16); color:#fb7185; }
+  .sev-pill.sev-md { background:rgba(245,158,11,.16); color:#fbbf24; }
+  .sev-pill.sev-lo { background:rgba(56,189,248,.16); color:#7dd3fc; }
+  .st-pill { display:inline-block; font-size:0.66rem; font-weight:700; padding:2px 8px; border-radius:12px; }
+  .st-pill.st-open { background:rgba(56,189,248,.14); color:#7dd3fc; }
+  .st-pill.st-resolved { background:rgba(16,185,129,.14); color:#34d399; }
+  .st-pill.st-escalated { background:rgba(244,63,94,.14); color:#fb7185; }
+  .lb-row { display:flex; align-items:center; gap:10px; padding:0.45rem 0; border-bottom:1px solid rgba(255,255,255,0.04); }
+  .lb-rank { width:26px; height:26px; border-radius:8px; background:rgba(99,102,241,0.14); display:flex; align-items:center;
+    justify-content:center; font-weight:800; font-size:0.78rem; color:#c7d2fe; flex-shrink:0; }
+  .lb-rank.r1 { background:#fbbf24; color:#0f172a; } .lb-rank.r2 { background:#94a3b8; color:#0f172a; } .lb-rank.r3 { background:#d97706; color:#fff; }
+  .lb-name { flex:1; font-weight:700; font-size:0.85rem; color:#f1f5f9; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lb-bar { flex:0 0 40%; height:8px; background:#0a0e1f; border-radius:5px; overflow:hidden; }
+  .lb-bar i { display:block; height:100%; background:linear-gradient(90deg,#38bdf8,#818cf8); border-radius:5px; }
+  .lb-num { flex:0 0 40px; text-align:right; font-size:0.8rem; color:#cbd5e1; font-variant-numeric:tabular-nums; }
+  html[data-theme="light"] .hero-kpi, html[data-theme="light"] .gauge-card, html[data-theme="light"] .wall-card { background:#ffffff; border-color:rgba(15,23,42,0.08); }
+  html[data-theme="light"] .hero-kpi .v, html[data-theme="light"] .gauge-pct, html[data-theme="light"] .gauge-card .k { color:#0f172a; }
+  html[data-theme="light"] .hero-kpi .k, html[data-theme="light"] .wall-card h3 .hint, html[data-theme="light"] .gauge-cap { color:#475569; }
+  html[data-theme="light"] .queue-table td { color:#334155; border-bottom-color:rgba(15,23,42,0.06); }
+  html[data-theme="light"] .lb-name { color:#0f172a; } html[data-theme="light"] .lb-num { color:#334155; }
+  html[data-theme="light"] .lb-bar { background:rgba(15,23,42,0.08); }
   .packet { background:#0f172a; border:1px solid #f59e0b; border-left:6px solid #f59e0b; border-radius:8px; padding:1rem; margin-top:1rem; }
   .packet h4 { margin-top:0; color:#f59e0b; }
   .packet .kv { display:flex; gap:10px; margin:0.3rem 0; }
@@ -2630,13 +2688,13 @@ const htmlUI = `<!DOCTYPE html>
   .match-item { display:flex; justify-content:space-between; align-items:center; background:#0f172a; border:1px solid #334155; border-radius:8px; padding:0.6rem 0.9rem; margin:0.4rem 0; }
   .match-item.selected { border-color:#10b981; background:#0e3326; }
   .overlay { position:fixed; inset:0; background:rgba(2,6,23,0.7); display:flex; align-items:center; justify-content:center; z-index:200; }
-  .modal { background:#1e293b; border:1px solid #38bdf8; border-radius:12px; padding:1.5rem; max-width:420px; width:90%; }
+  .modal { background:#161c3a; border:1px solid #38bdf8; border-radius:14px; padding:1.5rem; max-width:420px; width:90%; }
   .modal h3 { margin-top:0; color:#38bdf8; }
   .pincode { font-size:1.4rem; letter-spacing:0.5rem; text-align:center; font-family:monospace; }
 
   /* --- Triage 3-column dashboard layout --- */
   .dash-grid { display:grid; grid-template-columns: 260px 1fr 290px; gap:16px; align-items:start; }
-  .rail { background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.06); border-radius:12px; padding:1rem; position:sticky; top:12px; }
+  .rail { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1rem; position:sticky; top:12px; }
   html[data-theme="light"] .rail { background:rgba(255,255,255,0.82); border-color:rgba(15,23,42,0.08); }
   .rail h3 { margin:0 0 0.7rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
   .rail-search { position:relative; }
@@ -2660,10 +2718,10 @@ const htmlUI = `<!DOCTYPE html>
   .sev-btn { text-align:left; background:#0f172a; border:1px solid #24344d; color:#cbd5e1; border-radius:6px; padding:6px 10px; cursor:pointer; font-size:0.85rem; width:100%; margin:0; font-weight:600; }
   .sev-btn.active { border-color:#38bdf8; background:#16213a; }
   .center-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:14px; }
-  .tree-card { background:#111a2e; border:1px solid rgba(255,255,255,0.06); border-radius:14px; padding:18px; cursor:pointer; transition:0.18s ease; display:flex; flex-direction:column; gap:0.4rem; position:relative; overflow:hidden; }
+  .tree-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:18px; cursor:pointer; transition:0.18s ease; display:flex; flex-direction:column; gap:0.4rem; position:relative; overflow:hidden; }
   .tree-card::after { content:''; position:absolute; inset:0; border-radius:12px; pointer-events:none; opacity:0; transition:opacity .25s ease;
     box-shadow:0 0 0 1px rgba(56,189,248,.55), 0 8px 30px rgba(14,165,233,.35), inset 0 0 22px rgba(56,189,248,.12); }
-  .tree-card:hover { border-color:#38bdf8; transform:translateY(-3px); background:linear-gradient(160deg,#16213a,#131c33); }
+  .tree-card:hover { border-color:#38bdf8; transform:translateY(-3px); background:linear-gradient(160deg,#1a2140,#161c3a); }
   .tree-card:hover::after { opacity:1; }
   .tree-card:focus-visible { outline:2px solid #38bdf8; outline-offset:2px; }
   html[data-theme="light"] .tree-card::after { box-shadow:0 0 0 1px rgba(2,132,199,.4), 0 8px 26px rgba(2,132,199,.22), inset 0 0 18px rgba(2,132,199,.08); }
@@ -2678,7 +2736,7 @@ const htmlUI = `<!DOCTYPE html>
   .gi-btn:hover { background:rgba(255,255,255,0.09); color:#e2e8f0; border-color:rgba(255,255,255,0.16); }
   html[data-theme="light"] .gi-btn { background:rgba(15,23,42,0.05); color:#475569; border-color:rgba(15,23,42,0.1); }
   html[data-theme="light"] .gi-btn:hover { background:rgba(15,23,42,0.09); color:#0f172a; }
-  .right-widget { background:rgba(15,23,42,0.55); border:1px solid rgba(255,255,255,0.06); border-radius:12px; padding:1rem; margin-bottom:1rem; }
+  .right-widget { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1rem; margin-bottom:1rem; }
   html[data-theme="light"] .right-widget { background:rgba(255,255,255,0.82); border-color:rgba(15,23,42,0.08); }
   .right-widget h3 { margin:0 0 0.7rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
   .right-widget .mini input, .right-widget .mini select { margin-bottom:0.6rem; }
@@ -2699,7 +2757,7 @@ const htmlUI = `<!DOCTYPE html>
   .prog-step.done { background:#10b981; }
   .prog-step.current { background:#0ea5e9; }
   .prog-step .pl { position:absolute; top:9px; left:0; right:0; text-align:center; font-size:0.62rem; color:#64748b; text-transform:uppercase; letter-spacing:0.04em; }
-  .ws-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1.1rem 1.2rem; margin-bottom:1rem; }
+  .ws-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1.1rem 1.2rem; margin-bottom:1rem; }
   .ws-card h2 { margin:0.3rem 0 0.6rem; font-size:1.15rem; }
   .ws-card h3 { margin:1rem 0 0.4rem; font-size:0.95rem; color:#38bdf8; }
   .cmd-block { background:#0c1220; border:1px solid #1f2c47; border-left:4px solid #10b981; border-radius:6px; padding:10px 12px; margin:0.4rem 0; font-family:monospace; display:flex; align-items:center; justify-content:space-between; gap:10px; word-break:break-all; }
@@ -2725,7 +2783,7 @@ const htmlUI = `<!DOCTYPE html>
   html[data-theme="light"] .cmd-body { color:#075985; }
   .exp-box { background:#0b1f1a; border:1px solid #1f5042; border-left:4px solid #10b981; border-radius:6px; padding:0.7rem 0.9rem; margin:0.5rem 0; color:#a7f3d0; font-size:0.85rem; }
   .exp-box b { color:#6ee7b7; }
-  .side-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem; margin-bottom:1rem; }
+  .side-card { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1rem; margin-bottom:1rem; }
   .side-card h3 { margin:0 0 0.6rem; font-size:0.82rem; text-transform:uppercase; letter-spacing:0.06em; color:#94a3b8; }
   .side-card .audit { background:#0c1220; border:1px solid #1f2c47; border-radius:8px; padding:0.7rem; max-height:220px; overflow:auto; font-family:monospace; font-size:0.75rem; color:#a5b4fc; white-space:pre-wrap; margin-bottom:0.7rem; }
   .side-card textarea.notes { width:100%; min-height:110px; background:#0c1220; color:#e2e8f0; border:1px solid #1f2c47; border-radius:8px; padding:0.7rem; font-family:monospace; font-size:0.8rem; box-sizing:border-box; margin:0 0 0.55rem; resize:vertical; }
@@ -2761,13 +2819,13 @@ const htmlUI = `<!DOCTYPE html>
   }
 
   /* --- Print / SOP View additions --- */
-  .sop-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#1e293b; border:1px solid #334155; border-radius:10px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
+  .sop-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
   .sop-toolbar .label { color:#94a3b8; font-size:0.8rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; margin-right:0.25rem; }
   .sop-toolbar .spacer { flex:1; }
   .sop-method-banner { background:#0e7490; border:1px solid #38bdf8; color:#e0f2fe; padding:0.9rem 1.2rem; border-radius:8px; margin-bottom:1.2rem; }
   .sop-method-banner .m-title { font-weight:bold; color:#f0fdff; font-size:1.05rem; }
   .sop-method-banner ul { margin:0.5rem 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:0.2rem 1rem; font-size:0.85rem; }
-  .sop-section { background:#1e293b; border:1px solid #334155; border-radius:10px; padding:1.2rem 1.4rem; margin-bottom:1.2rem; }
+  .sop-section { background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; padding:1.2rem 1.4rem; margin-bottom:1.2rem; }
   .sop-section h2 { margin:0 0 0.8rem; color:#38bdf8; font-size:1.15rem; border-bottom:2px solid #334155; padding-bottom:0.5rem; }
   .sop-flow-node { border:1px solid #334155; background:#0f172a; border-radius:8px; padding:0.9rem 1rem; margin-bottom:0.7rem; break-inside:avoid; page-break-inside:avoid; }
   .sop-flow-node .n-head { display:flex; align-items:center; gap:8px; margin-bottom:0.5rem; flex-wrap:wrap; }
@@ -2780,7 +2838,7 @@ const htmlUI = `<!DOCTYPE html>
   .sop-tag { display:inline-block; background:#334155; color:#e2e8f0; font-size:0.75rem; padding:2px 8px; border-radius:12px; margin:0 6px 6px 0; }
 
   /* --- Print Diagnostic Report view --- */
-  .print-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#1e293b; border:1px solid #334155; border-radius:10px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
+  .print-toolbar { display:flex; align-items:center; gap:10px; margin-bottom:1rem; padding:0.75rem 1rem; background:#161c3a; border:1px solid rgba(99,102,241,0.14); border-radius:14px; position:sticky; top:0; z-index:50; flex-wrap:wrap; }
   .print-toolbar .label { color:#94a3b8; font-size:0.8rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
   .print-toolbar .spacer { flex:1; }
   .print-report { background:#ffffff; color:#000000; max-width:820px; margin:0 auto; padding:2rem; border:1px solid #cbd5e1; border-radius:6px; }
@@ -2976,10 +3034,10 @@ const htmlUI = `<!DOCTYPE html>
 
   /* ================= 2026 Modernization: Midnight NOC + Daylight themes ================= */
   :root {
-    --noc-bg:#050811; --noc-bg2:#090d1a; --noc-panel:rgba(18,25,44,.72); --noc-panel-solid:#111a2e; --noc-panel2:#1e293b;
-    --noc-border:#24344d; --noc-text:#e2e8f0; --noc-muted:#94a3b8;
+    --noc-bg:#0d1127; --noc-bg2:#0a0e1f; --noc-panel:#161c3a; --noc-panel-solid:#161c3a; --noc-panel2:#1a2140;
+    --noc-border:rgba(99,102,241,0.14); --noc-text:#f8fafc; --noc-muted:#94a3b8;
     --noc-cyan:#38bdf8; --noc-indigo:#818cf8; --noc-emerald:#10b981; --noc-amber:#f59e0b; --noc-red:#ef4444;
-    --glass:rgba(18,25,44,.72); --glass-blur:14px;
+    --glass:rgba(22,28,58,.85); --glass-blur:14px;
     --app-h:56px; --rail-w:230px;
     --glow-cyan:rgba(56,189,248,.45);
   }
@@ -3095,6 +3153,16 @@ const htmlUI = `<!DOCTYPE html>
   html[data-theme="light"] .step-label, html[data-theme="light"] .cmd-title { color:#0f172a; }
   html[data-theme="light"] .cmd-title span { color:#0284c7; }
   html[data-theme="light"] .cmd-logo { color:#fff; }
+  /* light-theme text contrast fixes: near-white glyphs on white cards */
+  html[data-theme="light"] .tree-card, html[data-theme="light"] .right-widget,
+  html[data-theme="light"] .rail, html[data-theme="light"] .probe-card { color:#0f172a; }
+  html[data-theme="light"] .tree-card .sym, html[data-theme="light"] .tree-card h3,
+  html[data-theme="light"] .recent-item, html[data-theme="light"] .recent-item .rsym { color:#0f172a; }
+  html[data-theme="light"] .tree-card .kw, html[data-theme="light"] .recent-item .rt,
+  html[data-theme="light"] .stat-card .k { color:#475569; }
+  html[data-theme="light"] .bar-label { color:#334155; }
+  html[data-theme="light"] .stat-card .v { color:#0369a1; }
+  html[data-theme="light"] .stat-card, html[data-theme="light"] .bar-track { border-color:rgba(15,23,42,0.08); }
   /* keep terminal-window copy buttons colored in light theme */
   html[data-theme="light"] .cmd-window .copy-btn { background:#0ea5e9; border-color:#0ea5e9; color:#fff; }
   html[data-theme="light"] .cmd-window .copy-btn:hover { background:#0284c7; border-color:#0284c7; }
@@ -3124,7 +3192,7 @@ const htmlUI = `<!DOCTYPE html>
 </head>
  <body>
  <div class="appbar">
-   <div class="brand" onclick="navigate(['triage'])" title="Back to Triage console"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v10.0</span></div>
+   <div class="brand" onclick="navigate(['triage'])" title="Back to Triage console"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v11.0</span></div>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
@@ -4276,16 +4344,111 @@ function renderProbeResult(res, out) {
     '</div>' + summary;
 }
 
+/* ---------------- NOC WALLBOARD WIDGETS (SVG gauges, queue, leaderboard) ---------------- */
+// gaugeSVG renders a semi-circular 180-degree SVG gauge labelled with its value.
+function gaugeSVG(label, pct, color, cap) {
+  pct = Math.max(0, Math.min(100, Number(pct) || 0));
+  const cx = 90, cy = 82, r = 62, start = -90, span = 180;
+  const rad = (deg) => (deg - 90) * Math.PI / 180;
+  const ang = start - span + (span * pct / 100);
+  const px = (deg) => { const t = rad(deg); return [cx + r * Math.cos(t), cy + r * Math.sin(t)]; };
+  const l = 'M ' + px(start).join(' ') + ' A ' + r + ' ' + r + ' 0 0 1 ' + px(start - span).join(' ') + ' Z';
+  const x2 = px(ang)[0], y2 = px(ang)[1];
+  const arc = 'M ' + px(start).join(' ') + ' A ' + r + ' ' + r + ' 0 0 1 ' + x2 + ' ' + y2;
+  const gradId = 'g' + (Math.random().toString(36).slice(2, 8));
+  return '<div class="gauge-card"><div class="k">' + esc(label) + '</div>' +
+    '<div class="gauge-wrap" style="width:180px;height:100px">' +
+    '<svg width="180" height="100" viewBox="0 0 180 100">' +
+      '<defs><linearGradient id="' + gradId + '" x1="0" y1="0" x2="1" y2="0">' +
+        '<stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="' + color + '"/></linearGradient></defs>' +
+      '<path d="' + l + '" fill="rgba(15,23,42,0.6)" stroke="rgba(99,102,241,0.10)" stroke-width="1"/>' +
+      '<path d="' + arc + '" fill="none" stroke="url(#' + gradId + ')" stroke-width="9" stroke-linecap="round"/>' +
+    '</svg>' +
+    '<div class="gauge-val"><div class="gauge-pct">' + (Number.isInteger(pct) ? pct : pct.toFixed(0)) + '<span style="font-size:0.8rem;color:#64748b">%</span></div></div>' +
+    (cap ? '<div class="gauge-cap"><span class="cap">' + cap + '</span></div>' : '') +
+    '</div></div>';
+}
+
+// techLeaderboard tallies open/resolved work per operator for the top N.
+function techLeaderboard(tix, n) {
+  const acc = {};
+  (tix || []).forEach(t => {
+    const op = (t.operator || 'Unknown').trim() || 'Unknown';
+    acc[op] = acc[op] || { name: op, total: 0, resolved: 0 };
+    acc[op].total++;
+    if ((t.status || '').toLowerCase() === 'resolved') acc[op].resolved++;
+  });
+  const rows = Object.keys(acc).map(k => acc[k])
+    .sort((a, b) => (b.resolved - a.resolved) || (b.total - a.total)).slice(0, n || 5);
+  const maxRes = Math.max.apply(null, rows.map(r => r.resolved).concat([1]));
+  let html = '';
+  rows.forEach((r, i) => {
+    html += '<div class="lb-row"><div class="lb-rank r' + (i + 1) + '">' + (i + 1) + '</div>' +
+      '<div class="lb-name">' + esc(r.name) + '</div>' +
+      '<div class="lb-bar"><i style="width:' + (r.resolved / maxRes * 100) + '%"></i></div>' +
+      '<div class="lb-num">' + r.resolved + '/' + r.total + '</div></div>';
+  });
+  return html || '<div class="muted">No data yet.</div>';
+}
+
+// nocQueueHtml renders the live ticket queue table (ID / Subject / Tier / Severity / Status).
+function nocQueueHtml(tix) {
+  const sevCls = (s) => { const x = ((s || '').toUpperCase()); return x.indexOf('P1') === 0 ? 'sev-hi' : (x.indexOf('P2') === 0 ? 'sev-md' : (x.indexOf('P4') === 0 ? 'sev-lo' : 'sev-md')); };
+  const stCls = (s) => { const x = (s || '').toLowerCase(); return x === 'resolved' ? 'st-resolved' : (x === 'escalated' ? 'st-escalated' : 'st-open'); };
+  const rows = (tix || []).slice(0, 6).map(t =>
+    '<tr><td class="sen">' + esc(t.id || '') + '</td>' +
+    '<td>' + esc(t.symptom || '') + '</td>' +
+    '<td class="tier">' + esc((t.source || t.tree_id || '')) + '</td>' +
+    '<td><span class="sev-pill ' + sevCls(t.severity || (t.tree_id || '')) + '">' + esc((t.severity || 'P3')) + '</span></td>' +
+    '<td><span class="st-pill ' + stCls(t.status) + '">' + esc(t.status || 'open') + '</span></td></tr>').join('');
+  return '<div class="wall-card"><h3>&#128225; Live Ticket Queue <span class="hint">recent ' + (tix || []).length + ' tickets</span></h3>' +
+    '<table class="queue-table"><thead><tr><th>ID</th><th>Subject</th><th>Source</th><th>Severity</th><th>Status</th></tr></thead>' +
+    '<tbody>' + (rows || '<tr><td colspan="5" class="muted">No tickets recorded.</td></tr>') + '</tbody></table></div>';
+}
+
 /* ---------------- COMMAND CENTER: ANALYTICS + AI MATCHER ---------------- */
 async function renderAnalytics() {
   const app = document.getElementById('app');
   app.innerHTML = '<div class="muted">Loading analytics…</div>';
-  let a;
+  let a, tix;
   try {
-    const r = await fetch('/api/analytics');
-    a = await r.json();
+    const [ar, tr] = await Promise.all([fetch('/api/analytics'), fetch('/api/tickets')]);
+    a = await ar.json();
+    tix = await tr.json();
   } catch (e) { app.innerHTML = '<div class="card bad">Could not load analytics.</div>'; return; }
   const rate = (x) => (isFinite(x) ? x.toFixed(1) : '0.0');
+  // --- Hero KPI wall with corner status badges ---
+  const rr = a.resolution_rate || 0;
+  const slaHealth = Math.max(0, Math.min(100, 100 - ((a.escalation_rate || 0) * 2)));
+  const heroKpis =
+    '<div class="noc-wall">' +
+    '<div class="hero-kpi"><div class="k">Total Tickets</div><div class="v">' + a.total_tickets + '</div>' +
+      '<div class="s">since last report &middot; all tiers</div>' +
+      '<span class="pill-corner ' + (a.total_tickets ? 'info' : 'good') + '">Live</span></div>' +
+    '<div class="hero-kpi"><div class="k">Resolved</div><div class="v">' + a.resolved_count + '<small>/' + a.total_tickets + '</small></div>' +
+      '<div class="s">closed in this period</div>' +
+      '<span class="pill-corner ' + (rr >= 80 ? 'good' : (rr >= 60 ? 'warn' : 'crit')) + '">' + rate(rr) + '%</span></div>' +
+    '<div class="hero-kpi"><div class="k">Escalated</div><div class="v">' + a.escalated_count + '<small>/' + a.total_tickets + '</small></div>' +
+      '<div class="s">sent to higher tier</div>' +
+      '<span class="pill-corner ' + (a.escalation_rate <= 15 ? 'good' : (a.escalation_rate <= 30 ? 'warn' : 'crit')) + '">' + rate(a.escalation_rate) + '%</span></div>' +
+    '<div class="hero-kpi"><div class="k">Unresolved</div><div class="v">' + a.unresolved_count + '</div>' +
+      '<div class="s">backlog in queue</div>' +
+      '<span class="pill-corner ' + (a.unresolved_count > 0 ? 'warn' : 'good') + '">' + (a.unresolved_count > 0 ? 'Action' : 'Clear') + '</span></div>' +
+    '</div>';
+  // --- SVG gauges: FCR, SLA health, avg diagnostic steps ---
+  const gauges =
+    '<div class="noc-gauges">' +
+    gaugeSVG('First Contact Resolution', rr, '#34d399', 'rate') +
+    gaugeSVG('Active SLA Health', slaHealth, '#38bdf8', 'health') +
+    gaugeSVG('Resolution Rate', a.resolution_rate, '#818cf8', 'rate') +
+    '<div class="gauge-card"><div class="k">Avg Diagnostic Steps</div><div class="v" style="font-size:1.9rem;font-weight:800;color:#f8fafc;margin-top:6px">' +
+      rate(a.average_steps_to_resolve) + '</div><div class="s" style="color:#64748b;font-size:0.78rem">steps per resolution</div></div>' +
+    '</div>';
+  // --- Live queue + technician leaderboard ---
+  const nocRow =
+    '<div class="noc-row">' + nocQueueHtml(tix) +
+    '<div class="wall-card"><h3>&#129351; Technician Leaderboard <span class="hint">resolved / total</span></h3>' +
+    techLeaderboard(tix, 5) + '</div></div>';
   let stats =
     '<div class="analytics-stats">' +
     '<div class="stat-card"><div class="v">' + a.total_tickets + '</div><div class="k">Total Tickets</div></div>' +
@@ -4329,7 +4492,7 @@ async function renderAnalytics() {
                   '<div style="margin-top:0.6rem"><button class="btn-small btn-next" style="margin:0" onclick="openGenerator(document.getElementById(\'match-input\').value)">&#10024; Generate Dynamic AI Playbook instead</button></div>' +
                   '<div id="match-results"></div></div>';
 
-  app.innerHTML = stats + matcher + cat + rec +
+  app.innerHTML = heroKpis + gauges + nocRow + stats + matcher + cat + rec +
                   '<div style="margin-top:1rem"><button class="btn-small btn-next" onclick="window.open(\'/api/tickets/export\', \'_blank\')">&#11015; Export All Tickets (CSV)</button></div>';
   runMatcher(); // click-driven; only prefill if input present
 }
@@ -4853,6 +5016,8 @@ function renderQuickRef(book) {
     '<button class="' + (book==='beep'?'active':'') + '" onclick="renderQuickRef(\'beep\')">BIOS Beep Codes</button>' +
     '<button class="' + (book==='led'?'active':'') + '" onclick="renderQuickRef(\'led\')">Indicator LEDs</button>' +
     '<button class="' + (book==='cidr'?'active':'') + '" onclick="renderQuickRef(\'cidr\')">IPv4 CIDR Calculator</button>' +
+    '<button class="' + (book==='vlsm'?'active':'') + '" onclick="renderQuickRef(\'vlsm\')">VLSM Planner</button>' +
+    '<button class="' + (book==='codec'?'active':'') + '" onclick="renderQuickRef(\'codec\')">Base64 / URL / JWT</button>' +
     '</div></div>';
   let body = '';
   if (book === 'ports') body = quickSub('Ports', ['Port','Service'], REF_PORTS, quickFilters.ports, 'ports');
@@ -4861,6 +5026,8 @@ function renderQuickRef(book) {
   else if (book === 'beep') body = quickSub('BIOS Beep Codes', ['Beep Pattern','Meaning'], REF_BEEP, quickFilters.beep, 'beep');
   else if (book === 'led') body = quickSub('Indicator LEDs', ['Pattern','Meaning'], REF_LED, quickFilters.led, 'led');
   else if (book === 'cidr') body = renderCidr();
+  else if (book === 'vlsm') body = renderVlsm();
+  else if (book === 'codec') body = renderCodec();
   document.getElementById('app').insertAdjacentHTML('beforeend', '<div class="card">' + body + '</div>');
 }
 
@@ -4904,6 +5071,121 @@ function calcCidr() {
     '<tr><td><b>Broadcast</b></td><td>' + toOct(bcast) + '</td></tr>' +
     '<tr><td><b>Usable Hosts</b></td><td>' + hosts + ' (' + toOct((net+1)>>>0) + ' - ' + toOct((bcast-1)>>>0) + ')</td></tr>' +
     '</table>';
+}
+
+/* ---------------- VLSM PLANNER (client-side) ---------------- */
+function renderVlsm() {
+  let html =
+    '<h2>Variable-Length Subnet Mask (VLSM) Planner</h2>' +
+    '<p class="muted">Enter a network in CIDR form and comma-separated host counts per segment (largest first). The tool allocates subnets largest-to-smallest.</p>' +
+    '<div class="calcio">' +
+    '  <div style="flex:1"><label class="muted">Network (e.g. 10.0.0.0/24)</label>' +
+    '    <input type="text" id="vlsm_ip" value="10.0.0.0/24" placeholder="10.0.0.0/24"></div>' +
+    '  <div style="flex:1"><label class="muted">Host counts per segment (comma-separated, e.g. 50,20,10)</label>' +
+    '    <input type="text" id="vlsm_hosts" value="50,20,10" placeholder="50,20,10" oninput="calcVlsm()"></div>' +
+    '  <div style="align-self:flex-end"><button class="btn-next" onclick="calcVlsm()">Plan &#8594;</button></div>' +
+    '</div>' +
+    '<div id="vlsm_out" class="card" style="background:#0f172a"></div>';
+  setTimeout(calcVlsm, 0);
+  return html;
+}
+
+function calcVlsm() {
+  const base = document.getElementById('vlsm_ip') ? document.getElementById('vlsm_ip').value.trim() : '';
+  const hEl = document.getElementById('vlsm_hosts');
+  const out = document.getElementById('vlsm_out');
+  if (!hEl || !out) return;
+  const m = base.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d{1,2})$/);
+  if (!m) { out.innerHTML = '<div class="err">Enter a valid network, e.g. 10.0.0.0/24.</div>'; return; }
+  let pre = parseInt(m[5], 10);
+  let ip32 = ((parseInt(m[1],10)<<24)|(parseInt(m[2],10)<<16)|(parseInt(m[3],10)<<8)|parseInt(m[4],10)) >>> 0;
+  const mask = pre === 0 ? 0 : (0xFFFFFFFF << (32 - pre)) >>> 0;
+  ip32 = (ip32 & mask) >>> 0;
+  const hosts = hEl.value.split(',').map(x => parseInt(x.trim(), 10)).filter(x => isFinite(x) && x >= 0);
+  if (!hosts.length) { out.innerHTML = '<div class="err">Enter at least one host count.</div>'; return; }
+  hosts.sort((a, b) => b - a);
+  const toOct = v => [(v>>>24)&255, (v>>>16)&255, (v>>>8)&255, v&255].join('.');
+  function needPrefix(h) {
+    if (h <= 2) return (h === 2 ? 30 : 31);
+    let p = 32;
+    while (p > 0) { if (Math.pow(2, 32 - p) - 2 >= h) return p; p++; }
+    return p;
+  }
+  let cur = ip32, rows = '', grand = 0;
+  hosts.forEach((h, i) => {
+    const np = needPrefix(h);
+    const n = Math.pow(2, 32 - np);
+    const nm = np === 0 ? 0 : (0xFFFFFFFF << (32 - np)) >>> 0;
+    const net = cur, bcast = (cur | (~nm >>> 0)) >>> 0;
+    grand += n;
+    const usable = np >= 31 ? (np === 31 ? 2 : 1) : (n - 2);
+    rows += '<tr><td>Subnet ' + (i + 1) + '</td>' +
+      '<td>' + toOct(net) + '/' + np + '</td>' +
+      '<td>/' + np + ' = ' + toOct(nm) + '</td>' +
+      '<td>' + toOct((net + 1) >>> 0) + ' &ndash; ' + toOct((bcast - 1) >>> 0) + '</td>' +
+      '<td>' + usable + ' (need ' + h + ')</td>' +
+      '<td>' + toOct(bcast) + '</td></tr>';
+    cur = (cur + n) >>> 0;
+  });
+  const remaining = Math.pow(2, 32 - pre) - grand;
+  out.innerHTML =
+    '<table class="ref">' +
+    '<tr><th>Segment</th><th>Subnet</th><th>Mask</th><th>Usable Range</th><th>Hosts</th><th>Broadcast</th></tr>' +
+    rows +
+    '<tr><td colspan="4"><b>Address space used</b></td><td>' + grand + '/' + Math.pow(2, 32 - pre) + '</td><td></td></tr>' +
+    '<tr><td colspan="4"><b>Remaining (future)</b></td><td>' + Math.max(0, remaining) + ' addresses</td><td></td></tr>' +
+    '</table>';
+}
+
+/* ---------------- CODEC TOOL: Base64 / URL / JWT (client-side) ---------------- */
+function renderCodec() {
+  return '<h2>Base64 / URL / JWT Decoder</h2>' +
+    '<p class="muted">Paste content below then choose an operation. Base64 and URL encode/decode run locally; JWT auto-decodes its three parts.</p>' +
+    '<textarea id="codec_in" rows="4" placeholder="Paste Base64, URL-encoded text, or a JWT here…"></textarea>' +
+    '<div class="calcio" style="margin-bottom:0.9rem">' +
+    '  <button class="btn-next" onclick="codecOp(\'b64e\')">Base64 Encode</button>' +
+    '  <button class="btn-next" onclick="codecOp(\'b64d\')">Base64 Decode</button>' +
+    '  <button class="btn-next" onclick="codecOp(\'urle\')">URL Encode</button>' +
+    '  <button class="btn-next" onclick="codecOp(\'urld\')">URL Decode</button>' +
+    '  <button class="btn-next" onclick="codecOp(\'jwt\')">Decode JWT</button>' +
+    '</div>' +
+    '<div id="codec_out" class="card" style="background:#0f172a"></div>';
+}
+
+function codecOp(op) {
+  const inp = document.getElementById('codec_in');
+  const out = document.getElementById('codec_out');
+  if (!inp || !out) return;
+  const raw = inp.value;
+  if (!raw) { out.innerHTML = '<div class="err">Paste something to process.</div>'; return; }
+  let html = '';
+  try {
+    if (op === 'b64e') html = '<pre>' + esc(btoa(unescape(encodeURIComponent(raw)))) + '</pre>';
+    else if (op === 'b64d') html = '<pre>' + esc(decodeURIComponent(escape(atob(raw.trim())))) + '</pre>';
+    else if (op === 'urle') html = '<pre>' + esc(encodeURIComponent(raw)) + '</pre>';
+    else if (op === 'urld') html = '<pre>' + esc(decodeURIComponent(raw)) + '</pre>';
+    else if (op === 'jwt') {
+      const parts = raw.trim().split('.');
+      if (parts.length < 3) { out.innerHTML = '<div class="err">Not a valid JWT (needs 3 dot-separated parts).</div>'; return; }
+      const head = JSON.parse(decodeURIComponent(escape(atob(padB64(parts[0])))));
+      const pay = JSON.parse(decodeURIComponent(escape(atob(padB64(parts[1])))));
+      const exp = pay.exp ? new Date(pay.exp * 1000).toISOString() : 'none';
+      const now = Math.floor(Date.now() / 1000);
+      const expState = pay.exp ? (now > pay.exp ? '<span class="bad">EXPIRED</span>' : '<span class="ok">valid</span>') : '<span class="muted">no exp</span>';
+      html =
+        '<h3 style="color:#38bdf8">Header</h3><pre>' + esc(JSON.stringify(head, null, 2)) + '</pre>' +
+        '<h3 style="color:#38bdf8">Payload</h3><pre>' + esc(JSON.stringify(pay, null, 2)) + '</pre>' +
+        '<div class="muted">Expiry: ' + exp + ' &middot; status: ' + expState + '</div>';
+    }
+  } catch (e) { out.innerHTML = '<div class="err">Processing failed: ' + esc(e.message || e) + '</div>'; return; }
+  out.innerHTML = html;
+  // Seed the output so it can be re-encoded by focusing selection.
+}
+
+function padB64(s) {
+  let t = s.replace(/-/g, '+').replace(/_/g, '/');
+  while (t.length % 4) t += '=';
+  return t;
 }
 
 /* ---------------- TREE EDITOR ---------------- */
