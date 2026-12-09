@@ -89,6 +89,10 @@ type Ticket struct {
 	Notes      string   `json:"notes"`
 	Resolution string   `json:"resolution,omitempty"`
 	AuditTrail []string `json:"audit_trail"`
+	SiteAsset  string   `json:"site_asset,omitempty"`
+	PartsUsed  string   `json:"parts_used,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Status     string   `json:"status,omitempty"`
 }
 
 const backupDir = "backups"
@@ -811,14 +815,27 @@ func handleGetTickets(store *ticketStore) http.HandlerFunc {
 		// newest first
 		sort.SliceStable(list, func(i, j int) bool { return list[i].Timestamp > list[j].Timestamp })
 		if q != "" {
+			tokens := strings.FieldsFunc(q, func(rr rune) bool {
+				return rr == ' ' || rr == ',' || rr == '\t'
+			})
+			type ticketIndex struct {
+				hay   string
+				token []string
+			}
 			var filtered []Ticket
 			for _, t := range list {
-				if strings.Contains(strings.ToLower(t.Symptom), q) ||
-					strings.Contains(strings.ToLower(t.TreeID), q) ||
-					strings.Contains(strings.ToLower(t.Operator), q) ||
-					strings.Contains(strings.ToLower(t.Notes), q) ||
-					strings.Contains(strings.ToLower(t.Resolution), q) ||
-					strings.Contains(strings.ToLower(t.ID), q) {
+				hayText := strings.ToLower(t.ID + " " + t.Symptom + " " + t.TreeID + " " + t.Operator +
+					" " + t.Notes + " " + t.Resolution + " " + t.SiteAsset + " " + t.PartsUsed + " " +
+					strings.Join(t.AuditTrail, " "))
+				index := ticketIndex{hay: hayText, token: tokens}
+				hitAll := true
+				for _, tk := range index.token {
+					if !strings.Contains(index.hay, tk) {
+						hitAll = false
+						break
+					}
+				}
+				if hitAll {
 					filtered = append(filtered, t)
 				}
 			}
@@ -870,9 +887,9 @@ func handleExportTickets(store *ticketStore) http.HandlerFunc {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", "attachment; filename=tickets.csv")
 		cw := csv.NewWriter(w)
-		_ = cw.Write([]string{"id", "timestamp", "tree_id", "symptom", "operator", "notes", "resolution"})
+		_ = cw.Write([]string{"id", "timestamp", "tree_id", "symptom", "operator", "notes", "resolution", "site_asset", "parts_used", "source", "status"})
 		for _, t := range list {
-			row := []string{t.ID, t.Timestamp, t.TreeID, t.Symptom, t.Operator, t.Notes, t.Resolution}
+			row := []string{t.ID, t.Timestamp, t.TreeID, t.Symptom, t.Operator, t.Notes, t.Resolution, t.SiteAsset, t.PartsUsed, t.Source, t.Status}
 			if err := cw.Write(row); err != nil {
 				return
 			}
@@ -2036,6 +2053,45 @@ const htmlUI = `<!DOCTYPE html>
   .bk-cmd { display:block; background:#f1f5f9; border:1px solid #000; border-left:4px solid #000; border-radius:4px; padding:0.35rem 0.5rem; margin-top:0.4rem; font-family:monospace; font-size:0.8rem; white-space:pre-wrap; }
   .bk-chapter-title { font-size:1.2rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.08em; }
 
+  /* --- Search result highlight + relevance --- */
+  mark { background:#facc15; color:#0f172a !important; border-radius:3px; padding:0 2px; font-weight:700; }
+  .deep-hit { display:inline-block; background:#7c3aed; color:#fff; font-size:0.68rem; padding:2px 7px; border-radius:10px; font-weight:700; }
+  .tree-card mark { background:#facc15; color:#0f172a !important; }
+
+  /* --- Active session header toolbar (wsShell) --- */
+  .ws-topbar { display:flex; align-items:center; gap:8px; margin-bottom:0.9rem; padding:0.5rem 0.9rem; background:#111a2e; border:1px solid #24344d; border-radius:10px; flex-wrap:wrap; }
+  .ws-topbar .label { color:#94a3b8; font-size:0.82rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
+  .ws-topbar .spacer { flex:1; }
+  .ws-topbar .btn-small { margin:0; }
+
+  /* --- Offline Field Dispatch Worksheet (print-first) --- */
+  .field-print { background:#ffffff; color:#000000; max-width:820px; margin:0 auto; padding:2rem; border:1px solid #cbd5e1; border-radius:6px; }
+  .field-print h1 { font-size:1.35rem; color:#000; margin:0.3rem 0 0.25rem; }
+  .field-print .meta { display:flex; flex-wrap:wrap; gap:4px 26px; font-size:0.9rem; margin-top:0.5rem; }
+  .field-print .meta div { white-space:nowrap; font-size:0.92rem; }
+  .field-print .meta b { font-weight:bold; }
+  .field-print .print-section h2 { color:#000; border-color:#000; }
+  .field-print .print-check { color:#000 !important; }
+  .f-node { border:1px solid #000; border-left:4px solid #000; border-radius:6px; padding:0.7rem 0.9rem; margin-bottom:0.7rem; break-inside:avoid; page-break-inside:avoid; color:#000; }
+  .f-node .n-head { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; margin-bottom:0.3rem; }
+  .f-node .sop-node-id { background:#000; color:#fff; }
+  .f-type { font-size:0.75rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
+  .f-question { font-weight:bold; }
+  .f-action { font-weight:bold; }
+  .f-node .cmd-block { background:#f1f5f9; border:1px solid #000; border-left:4px solid #000; color:#000; font-size:0.82rem; word-break:break-all; }
+  .f-node .expected { color:#000 !important; }
+  .f-result { border-top:1px dotted #000; }
+  .fill-in { color:#64748b !important; }
+  .print-head { border-bottom:2px solid #000; padding-bottom:1rem; margin-bottom:1.2rem; }
+  .print-head > div:first-child { font-size:0.78rem; text-transform:uppercase; letter-spacing:0.05em; color:#334155; }
+  .field-print .muted { color:#374151 !important; }
+
+  /* --- Field repair log form --- */
+  .nodelist { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:6px; margin:0.4rem 0 0.9rem; }
+  .nodelist-label { display:flex; align-items:flex-start; gap:8px; background:#0f172a; border:1px solid #334155; border-radius:6px; padding:0.45rem 0.6rem; font-size:0.82rem; color:#e2e8f0; cursor:pointer; }
+  .nodelist-label b { font-family:monospace; color:#38bdf8; }
+  .nodelist-label input { margin:0.15rem 0 0; width:auto; }
+
   @media print {
     @page { size: letter; margin: 0.5in; }
     body { background:#ffffff !important; color:#000000 !important; padding:0 !important; }
@@ -2074,6 +2130,18 @@ const htmlUI = `<!DOCTYPE html>
     .print-answer.choice { background:#e0e7ff !important; color:#000000 !important; }
     .print-step { break-inside:avoid; page-break-inside:avoid; }
     .print-section { break-inside:auto; }
+
+    /* --- Offline Field Dispatch Worksheet: hide toolbar, force black/white --- */
+    .field-print, .field-print * { color:#000000 !important; background:#ffffff !important;
+      border-color:#000000 !important; box-shadow:none !important; }
+    .field-print .sop-branch .yes, .field-print .sop-branch .no, .field-print .sop-branch .next { color:#000000 !important; }
+    .field-print .f-node, .field-print .f-node .cmd-block { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
+    .field-print .f-node .sop-node-id { background:#000000 !important; color:#ffffff !important; }
+    .field-print .f-result { border-top:1px dotted #000000 !important; }
+    .field-print mark { background:#000000 !important; color:#ffffff !important; }
+    .print-toolbar, .print-toolbar .btn-small, .print-toolbar button { display:none !important; }
+    .print-toolbar .label { display:none !important; }
+    .f-node { break-inside:avoid; page-break-inside:avoid; }
 
     /* --- Printable Book Edition: only the book body prints --- */
     body.book-printing .toolbar, body.book-printing .tabs,
@@ -2135,6 +2203,7 @@ const htmlUI = `<!DOCTYPE html>
 <script>
 let databank = [];
 let tickets = [];
+let historyFilterPill = 'all';
 let currentTree = null;
 let currentNodeKey = null;
 let auditLog = [];
@@ -2367,6 +2436,159 @@ function renderHome(filter) {
   if (si) si.focus();
 }
 
+// ---- Deep-indexed, multi-token Playbook Search Engine ----
+// Search words are normalized (lowercase, punctuation/hyphens stripped so
+// "wifi" matches "wi-fi", "hyperv" matches "hyper-v") and each query token is
+// expanded through an IT synonym map so "bsod" and "blue screen" both hit the
+// same playbooks. Every tree is indexed across its metadata AND all of its
+// decision nodes (prompt/action/instruction/choices), CLI commands, and
+// expected output, then ranked with weighted relevance (ID > symptom > keyword
+// > deep step / CLI command).
+const SEARCH_SYNONYMS = {
+  'bsod': ['blue screen', 'blue screen of death', 'stop error', 'crash'],
+  'blue screen': ['bsod', 'stop error', 'crash'],
+  'nic': ['network adapter', 'network interface card', 'lan card', 'wlan'],
+  'network adapter': ['nic', 'lan card'],
+  'ad': ['active directory', 'domain controller', 'ldap'],
+  'active directory': ['ad', 'domain controller'],
+  'cert': ['certificate', 'ssl', 'tls', 'pki', 'x509'],
+  'certificate': ['cert', 'ssl', 'tls'],
+  'ssl': ['tls', 'cert', 'certificate'],
+  'tls': ['ssl', 'cert', 'certificate'],
+  'vm': ['virtual machine', 'virtualization', 'hypervisor', 'guest'],
+  'virtual machine': ['vm', 'hypervisor'],
+  'k8s': ['kubernetes', 'kube', 'container'],
+  'kubernetes': ['k8s', 'kube'],
+  'auth': ['login', 'password', 'authentication', 'credentials'],
+  'login': ['auth', 'password', 'authentication'],
+  'password': ['auth', 'login', 'authentication'],
+  'wifi': ['wi-fi', 'wireless', 'wlan', '802.11'],
+  'wi-fi': ['wifi', 'wireless', 'wlan'],
+  'hyperv': ['hyper-v', 'hypervisor', 'virtualization'],
+  'hyper-v': ['hyperv', 'hypervisor'],
+  'dnssec': ['dns-sec', 'dns security'],
+  'dns-sec': ['dnssec', 'dns security'],
+  'gpu': ['graphics card', 'video card', 'display adapter'],
+  'hdd': ['hard drive', 'hard disk', 'storage'],
+  'ssd': ['solid state drive', 'drive', 'nvme'],
+  'ram': ['memory', 'dimm', 'system memory'],
+  'gpo': ['group policy', 'group policy object', 'gpupdate'],
+  'dhcp': ['ip address', 'ip lease', 'ipconfig'],
+  'dns': ['name resolution', 'resolver', 'lookup', 'fqdn'],
+  'vpn': ['virtual private network', 'tunnel', 'remote access'],
+  'vlan': ['segment', 'subnet'],
+  'wan': ['internet', 'upstream', 'broadband'],
+  'lan': ['wired', 'ethernet', 'switch', 'internal network'],
+  'os': ['operating system', 'windows', 'reinstall']
+};
+function searchNormalize(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function escReg(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+// Build a normalized deep index for every tree. Cached until the databank
+// array reference changes (i.e. after an import / generated-tree save).
+let _searchIndex = null;
+let _searchIndexRef = null;
+function buildSearchIndexes() {
+  if (_searchIndex && _searchIndexRef === databank) return _searchIndex;
+  _searchIndexRef = databank;
+  _searchIndex = databank.map(t => {
+    const nodes = t.nodes || {};
+    const deep = [];
+    const pushDeep = (label, kind) => {
+      const v = searchNormalize(label);
+      if (v) deep.push({ label: v, kind: kind });
+    };
+    (t.commands || []).forEach(c => pushDeep(c, 'CLI'));
+    Object.keys(nodes).forEach(k => {
+      const n = nodes[k] || {};
+      pushDeep(k, 'step');
+      pushDeep(n.prompt, 'step');
+      pushDeep(n.action, 'step');
+      pushDeep(n.instruction, 'step');
+      pushDeep(n.note, 'step');
+      pushDeep(n.expected_output, 'expected');
+      (n.commands || []).forEach(c => pushDeep(c, 'CLI'));
+      (n.choices || []).forEach(c => pushDeep(c.label, 'step'));
+    });
+    return {
+      t: t,
+      idx: {
+        id: searchNormalize(t.id),
+        symptom: searchNormalize(t.symptom),
+        category: searchNormalize(t.category),
+        support: searchNormalize(t.support_level || ''),
+        keywords: (t.keywords || []).map(searchNormalize).filter(Boolean),
+        tags: (t.tags || []).map(searchNormalize).filter(Boolean),
+        intake: (t.step1_intake || []).map(searchNormalize).filter(Boolean),
+        deep: deep
+      }
+    };
+  });
+  return _searchIndex;
+}
+// AND across tokens; each token expanded via synonyms. Returns scored results.
+function searchDatabank(query) {
+  const q = (query || '').trim();
+  if (!q) return databank.map(t => ({ t: t, score: 0, deep: false }));
+  const rawTokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const tokenFamilies = rawTokens.map(rt => {
+    const base = searchNormalize(rt);
+    const fam = [base];
+    (SEARCH_SYNONYMS[base] || []).forEach(s => { const v = searchNormalize(s); if (v) fam.push(v); });
+    return fam.filter((v, i, a) => a.indexOf(v) === i);
+  });
+  const results = [];
+  buildSearchIndexes().forEach(entry => {
+    const idx = entry.idx;
+    let score = 0;
+    let anyDeep = false;
+    let ok = true;
+    tokenFamilies.forEach(fam => {
+      let famScore = 0;
+      let famDeep = false;
+      fam.forEach(term => {
+        if (!term) return;
+        let s = 0;
+        if (idx.id === term) s = 100;                       // exact ID match
+        else if (idx.id.indexOf(term) === 0) s = 90;
+        else if (idx.id.indexOf(term) > 0) s = 85;
+        if (idx.symptom === term) s = Math.max(s, 55);
+        else if (idx.symptom.indexOf(term) >= 0) s = Math.max(s, 50); // symptom word
+        if (idx.keywords.some(k => k.indexOf(term) >= 0)) s = Math.max(s, 25); // keyword
+        if (idx.tags.some(k => k.indexOf(term) >= 0)) s = Math.max(s, 25);
+        if (idx.category.indexOf(term) >= 0) s = Math.max(s, 25);        // category
+        if (idx.support.indexOf(term) >= 0) s = Math.max(s, 25);
+        if (idx.intake.some(k => k.indexOf(term) >= 0)) s = Math.max(s, 10);
+        if (idx.deep.some(d => d.label.indexOf(term) >= 0)) { s = Math.max(s, 10); famDeep = true; } // deep step / CLI
+        famScore = Math.max(famScore, s);
+      });
+      if (famScore === 0) { ok = false; }
+      else { score += famScore; if (famDeep) anyDeep = true; }
+    });
+    if (ok) results.push({ t: entry.t, score: score, deep: anyDeep });
+  });
+  results.sort((a, b) => (b.score - a.score) || a.t.id.localeCompare(b.t.id));
+  return results;
+}
+// Wrap matched query terms in <mark> so the user sees why a card ranked.
+function highlightMatches(text, queryTokens) {
+  if (!queryTokens || !queryTokens.length) return esc(text);
+  let out = esc(text);
+  queryTokens.forEach(rt => {
+    const base = searchNormalize(rt);
+    if (!base || !/^[a-z0-9 ]+$/.test(base)) return;
+    const terms = [base].concat((SEARCH_SYNONYMS[base] || []).map(searchNormalize).filter(Boolean));
+    if (searchNormalize(text).indexOf(base) < 0) return;
+    terms.forEach(term => {
+      if (!term || !/\S/.test(term)) return;
+      const re = new RegExp('(' + escReg(term).replace(/ /g, '\\s+') + ')', 'ig');
+      out = out.replace(re, '<mark>$1</mark>');
+    });
+  });
+  return out;
+}
+
 // Re-renders only the playbook cards inside the center grid. Called on every
 // keystroke without touching the search input DOM node, so focus and cursor
 // position are preserved for fast / held-keyboard input.
@@ -2380,32 +2602,33 @@ function renderHomeGrid() {
   if (activeSeverity !== 'All') pool = pool.filter(t => (t.severity||'').toUpperCase().indexOf(activeSeverity) === 0);
   if (activeSupportLevel !== 'All') pool = pool.filter(t => (t.support_level || 'L1-Helpdesk') === activeSupportLevel);
 
-  // relevance scoring
-  let scored = pool.map(t => {
-    let score = 0;
-    const hay = (t.symptom + ' ' + t.category + ' ' + (t.keywords||[]).join(' ') + ' ' + (t.tags||[]).join(' ')).toLowerCase();
-    if (q) {
-      if (t.symptom.toLowerCase().includes(q)) score += 40;
-      if ((t.keywords||[]).some(k => k.toLowerCase().includes(q))) score += 25;
-      if ((t.tags||[]).some(k => k.toLowerCase().includes(q))) score += 20;
-      if (t.category.toLowerCase().includes(q)) score += 15;
-      const tokens = q.split(/\s+/);
-      tokens.forEach(tk => { if (hay.includes(tk)) score += 10; });
-    }
-    return { t, score };
-  });
-  if (q) scored.sort((a,b) => b.score - a.score);
-  const filtered = scored.map(x => x.t);
+  // Deep-indexed, multi-token relevance scoring with IT synonym expansion.
+  const queryTokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  let filtered = [];
+  if (q) {
+    const allowed = {};
+    pool.forEach(p => { allowed[p.id] = true; });
+    filtered = searchDatabank(q).filter(s => allowed[s.t.id]);
+  } else {
+    filtered = pool.map(t => ({ t: t, score: 0, deep: false }));
+  }
 
   let html = '';
-  filtered.forEach(t => {
+  filtered.forEach(r => {
+    const t = r.t;
+    const sym = highlightMatches(t.symptom, queryTokens);
+    const kw = highlightMatches(((t.keywords||[]).slice(0,3).join(' · ')), queryTokens);
+    const deepBadge = r.deep ? '<span class="deep-hit" title="Matched in a CLI command or decision step">&#128269; CLI / cmd</span>' : '';
     html += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
-            '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + '</div>' +
-            '<h3 class="sym">' + esc(t.symptom) + '</h3>' +
-            '<div class="kw">' + esc(((t.keywords||[]).slice(0,3).join(' · '))) + '</div>' +
+            '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + deepBadge + '</div>' +
+            '<h3 class="sym">' + sym + '</h3>' +
+            '<div class="kw">' + kw + '</div>' +
             '<div class="tc-footer">' +
-            '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
-            '<button class="btn-small btn-reset" onclick="event.stopPropagation();renderSop(\'' + t.id + '\')">SOP / Print</button>' +
+            '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + (q && r.score > 0 ? ' &middot; relevance ' + r.score : '') + '</span>' +
+            '<span style="display:flex;gap:0.35rem">' +
+            '<button class="btn-small btn-reset" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
+            '<button class="btn-small btn-reset" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">SOP / Print</button>' +
+            '</span>' +
             '</div></div>';
   });
   if (!filtered.length) html =
@@ -2418,13 +2641,20 @@ function renderHomeGrid() {
   grid.innerHTML = html;
 }
 
-// Handler bound to the search input. Updates the query in place and refreshes
-// only the center grid so the input keeps focus and cursor position.
+// Debounced handler bound to the search input. Updates the query in place and
+// refreshes only the center grid so the input keeps focus and cursor position.
+// The ~180ms debounce keeps the full-databank search off the per-keystroke path.
+let _homeSearchTimer = null;
 function onHomeSearch(v) {
   homeQuery = v;
-  renderHomeGrid();
   const clearBtn = document.getElementById('tri-search-clear');
   if (clearBtn) clearBtn.style.display = v ? 'inline-flex' : 'none';
+  clearTimeout(_homeSearchTimer);
+  _homeSearchTimer = setTimeout(function () {
+    const el = document.getElementById('tri-search');
+    if (el && el.value !== homeQuery) return;
+    renderHomeGrid();
+  }, 180);
 }
 
 // Clears the search query and refreshes the grid, restoring input focus.
@@ -2535,7 +2765,16 @@ function progress6Html(currentNum) {
 
 function wsShell(auditHtml) {
   const auditSnippet = '<pre class="audit">' + esc(auditHtml ? auditHtml.join('\n') : 'No actions yet.') + '</pre>';
+  const treeIdHtml = currentTree ? esc(currentTree.id) : '';
+  const headBtns = currentTree
+    ? '<button class="btn-small btn-reset" data-id="' + treeIdHtml + '" onclick="renderFieldWorksheet(this.dataset.id)">&#128203; Print Field Worksheet</button>' +
+      '<button class="btn-small btn-reset" data-id="' + treeIdHtml + '" onclick="renderFieldRepairForm(this.dataset.id)">&#128736;&#65039; Log Field Repair</button>'
+    : '';
   return '<div class="workspace">' +
+    '<div class="ws-topbar">' +
+    '<span class="label">Active Session' + (currentTree ? ': ' + esc(currentTree.symptom) : '') + '</span>' +
+    '<span class="spacer"></span>' + headBtns +
+    '</div>' +
     '<div class="ws-main" id="ws-main">{MAIN}</div>' +
     '<div class="ws-side">' +
     '<div class="side-card"><h3><span class="live-dot"></span>Live Session — Audit Trail</h3>' + auditSnippet +
@@ -3083,24 +3322,42 @@ async function refreshTickets() {
   tickets = await res.json();
 }
 
-async function renderHistory(q) {
+async function renderHistory(q, filterPill) {
   if (!tickets.length) await refreshTickets();
+  historyFilterPill = filterPill || historyFilterPill || 'all';
   const query = (q||'').toLowerCase();
+  // Status / source filters are applied client-side so the server query can stay
+  // focused on full-text multi-token AND across all fields (incl. audit trail).
   const qp = query ? ('?q=' + encodeURIComponent(query)) : '';
   const res = await fetch('/api/tickets' + qp);
   tickets = await res.json();
-  let html = '<div class="row"><div><input type="text" placeholder="Search tickets by tree id, symptom, operator, or text..." oninput="renderHistory(this.value)" value="' + esc(q) + '"></div>' +
-             '<div style="flex:0 0 auto;margin-top:2px"><button class="btn-next btn-small" onclick="exportTickets()">Export Tickets (CSV)</button></div></div>';
-  if (!tickets.length) html += '<div class="card muted">No saved tickets yet. Complete a diagnosis to generate one.</div>';
-  tickets.forEach(t => {
+  let html = '<div class="row" style="align-items:flex-end"><div style="flex:1"><input type="text" placeholder="Search tickets by tree id, symptom, operator, site/asset, parts, notes, or audit trail..." oninput="renderHistory(this.value)" value="' + esc(q) + '"></div>' +
+             '<div style="flex:0 0 auto;margin-top:2px"><button class="btn-next btn-small" onclick="exportTickets()">Export Tickets (CSV)</button></div></div>' +
+             '<div class="pills" style="margin:0.4rem 0">' + historyFilterPillHtml(q) + '</div>';
+  const filtered = (historyFilterPill === 'all') ? tickets
+    : tickets.filter(t => (t.status || 'resolved') === historyFilterPill || t.source === historyFilterPill);
+  if (!filtered.length) html += '<div class="card muted">' + (tickets.length ? 'No tickets match this filter.' : 'No saved tickets yet. Complete a diagnosis to generate one.') + '</div>';
+  filtered.forEach(t => {
+    const status = t.status || 'resolved';
+    const statusTag = status === 'escalated'
+      ? '<span class="badge badge-warn">&#9888; Escalated</span>'
+      : '<span class="badge badge-success">&#10004; Resolved</span>';
+    const srcTag = t.source === 'field-worksheet' ? '<span class="badge">&#128203; Field Dispatch</span>' : '';
+    const locTag = (t.site_asset || t.parts_used) ? '<span class="badge" style="background:#f3e8ff;color:#6b21a8">' + esc([t.site_asset, t.parts_used].filter(Boolean).join(' · ')) + '</span>' : '';
     html += '<div class="card ticket" onclick="viewTicket(\'' + t.id + '\')">' +
             '<span class="badge">' + esc(t.tree_id) + '</span> <span class="badge badge-success">' + esc(t.id) + '</span>' +
+            statusTag + srcTag + locTag +
             '<h3 style="margin:0.4rem 0;">' + esc(t.symptom) + '</h3>' +
             '<div class="muted">' + esc(t.timestamp) + ' · ' + esc(t.operator || 'anonymous') + '</div>' +
             '<div style="margin-top:0.5rem"><button class="btn-small btn-reset sop-skip-print" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();printTicket(this.dataset.id)">&#128424;&#65039; Print / PDF</button></div>' +
             '</div>';
   });
   document.getElementById('app').innerHTML = html;
+}
+
+function historyFilterPillHtml(q) {
+  const pill = (name, label) => '<button' + (historyFilterPill === name ? ' class="sev-btn active"' : ' class="sev-btn"') + ' onclick="renderHistory(\'' + esc(q) + '\',\'' + name + '\')">' + label + '</button>';
+  return pill('all', 'All Tickets') + pill('resolved', '&#10004; Resolved') + pill('escalated', '&#9888; Escalated') + pill('field-worksheet', '&#128203; Field Dispatches');
 }
 
 function viewTicket(id) {
@@ -3111,8 +3368,12 @@ function viewTicket(id) {
     '<div class="card">' +
     '<div class="step-label">Ticket ' + esc(t.id) + '</div>' +
     '<h2>' + esc(t.symptom) + '</h2>' +
-    '<p><span class="badge">' + esc(t.tree_id) + '</span> <span class="muted">' + esc(t.timestamp) + '</span></p>' +
+    '<p><span class="badge">' + esc(t.tree_id) + '</span> <span class="muted">' + esc(t.timestamp) + '</span>' +
+    (t.status === 'escalated' ? ' <span class="badge badge-warn">&#9888; Escalated</span>' : '<span class="badge badge-success">&#10004; Resolved</span>') +
+    (t.source === 'field-worksheet' ? ' <span class="badge">&#128203; Field Dispatch</span>' : '') + '</p>' +
     (t.operator ? '<p><b>Operator:</b> ' + esc(t.operator) + '</p>' : '') +
+    (t.site_asset ? '<p><b>Site / Asset:</b> ' + esc(t.site_asset) + '</p>' : '') +
+    (t.parts_used ? '<p><b>Parts Used:</b> ' + esc(t.parts_used) + '</p>' : '') +
     (t.notes ? '<p><b>Notes:</b> ' + esc(t.notes) + '</p>' : '') +
     (t.resolution ? '<p><b>Resolution:</b> ' + esc(t.resolution) + '</p>' : '') +
     '<h3>Step-by-Step Audit Trail</h3>' + steps +
@@ -3725,8 +3986,10 @@ function sopBranchLabel(n) {
   return '';
 }
 
-function sopNodeCard(key, n) {
-  const typeLabel = n.is_end ? 'End' : (n.prompt ? 'Question' : 'Action');
+// Shared decision-node content: prompt/instruction/action, CLI command block,
+// expected-output note and branch label. Used by the SOP, Diagnostic and Field
+// Worksheet print views so their node markup cannot drift apart.
+function nodeBodyHtml(n) {
   let body = '';
   if (n.prompt) {
     body += '<div><b>' + esc(n.prompt) + '</b></div>';
@@ -3740,9 +4003,14 @@ function sopNodeCard(key, n) {
   }
   if (n.expected_output) body += '<div class="expected" style="margin-top:0.4rem;font-size:0.85rem;color:#94a3b8">Expected: ' + esc(n.expected_output) + '</div>';
   body += sopBranchLabel(n);
+  return body;
+}
+
+function sopNodeCard(key, n) {
+  const typeLabel = n.is_end ? 'End' : (n.prompt ? 'Question' : 'Action');
   return '<div class="sop-flow-node"><div class="n-head"><span class="sop-node-id">[' + esc(key) + ']</span>' +
          '<span style="font-size:0.8rem;color:#94a3b8">' + esc(typeLabel) + ' &middot; ' + esc(n.step || '') + '</span>' + (n.is_end ? ' &#9989;' : '') +
-         '</div>' + body + '</div>';
+         '</div>' + nodeBodyHtml(n) + '</div>';
 }
 
 function sopHeader(t, showButtons) {
@@ -3750,6 +4018,7 @@ function sopHeader(t, showButtons) {
   if (showButtons) {
     html += '<span class="label">Training SOP</span>' +
             '<button class="btn-small btn-next" onclick="window.print()">&#128424; Print / Save as PDF</button>' +
+            '<button class="btn-small btn-reset" onclick="renderFieldWorksheet(\'' + esc(t.id) + '\')">&#128203; Print Field Worksheet</button>' +
             '<button class="btn-small btn-reset" onclick="showTab(\'triage\')">&#8592; Back to Console</button>';
   } else {
     html += '<span class="label">Offline IT Troubleshooter - Full Training Manual</span>';
@@ -3827,6 +4096,228 @@ function renderSopManual() {
     html += '</div>';
   });
   document.getElementById('app').innerHTML = html;
+}
+
+/* ===== OFFLINE FIELD DISPATCH WORKSHEET + FIELD REPAIR LOG ===== */
+// Printable, print-first worksheet for on-site repair. Unlike the SOP view it is
+// optimized to be handed to a technician away from a device: numbered decision
+// blocks, CLI + expected output in each block, and a verification / parts /
+// sign-off footer. Nodes use break-inside:avoid so blocks land intact on paper.
+function renderFieldWorksheet(id) {
+  const t = databank.find(x => x.id === id);
+  if (!t) { toast('Tree not found: ' + id, true); return; }
+  const now = new Date();
+  const dateStr = now.toLocaleDateString();
+
+  let html = '<div class="print-toolbar">' +
+             '<span class="label">&#128203; Field Dispatch Worksheet</span>' +
+             '<button class="btn-small btn-next sop-skip-print" onclick="window.print()">&#128424;&#65039; Print / Save as PDF</button>' +
+             '<button class="btn-small btn-reset sop-skip-print" onclick="renderFieldRepairForm(\'' + esc(t.id) + '\')">&#128736;&#65039; Log This Repair</button>' +
+             '<button class="btn-small btn-reset sop-skip-print" onclick="renderSop(\'' + esc(t.id) + '\')">SOP View</button>' +
+             '<button class="btn-small btn-reset sop-skip-print" onclick="showTab(currentTree ? \'triage\' : \'triage\')">&#8592; Back</button>' +
+             '<span class="spacer"></span></div>';
+
+  html += '<div class="field-print">' +
+          '<div class="print-head">' +
+          '<div style="font-size:0.8rem;text-transform:uppercase;letter-spacing:0.05em">Offline IT Troubleshooter &middot; Field Dispatch Worksheet (Print + Fill-In)</div>' +
+          '<h1>' + esc(t.symptom) + '</h1>' +
+          '<div class="meta">' +
+          '<div><b>Playbook ID:</b> ' + esc(t.id) + '</div>' +
+          '<div><b>Category:</b> ' + esc(t.category) + '</div>' +
+          '<div><b>Severity:</b> ' + severityBadge(t.severity) + ' ' + supportLevelBadge(t.support_level) + '</div>' +
+          '<div><b>Date:</b> ' + esc(dateStr) + ' &nbsp; <b>Technician:</b> ______________</div>' +
+          '<div><b>Site / Asset:</b> ______________________ &nbsp; <b>Ticket Ref:</b> ______________</div>' +
+          '</div></div>';
+
+  html += '<div class="print-section"><h2>&#128203; Step 1: Intake &amp; Data Safety (verify with user)</h2>';
+  (t.step1_intake || []).forEach(line => { html += '<div class="print-check">&#9744; ' + esc(line) + '</div>'; });
+  html += '<div class="print-check">&#9744; Back up data / note irrecoverable state before changes.</div>';
+  html += '</div>';
+
+  html += '<div class="print-section"><h2>&#129333; Diagnostic / Branch Map</h2>' +
+          '<div class="muted" style="margin-top:0.2rem;margin-bottom:0.6rem">Start at node <b>[' + esc(t.start_node) + ']</b>. Follow YES / NO branches and run any CLI command shown.</div>';
+  const keys = Object.keys(t.nodes || {});
+  keys.forEach((k, i) => {
+    const n = t.nodes[k];
+    const typeLabel = n.is_end ? 'End / Document' : (n.prompt ? 'Question' : 'Action');
+    const body = nodeBodyHtml(n) +
+                 '<div class="f-result fill-in" style="margin-top:0.35rem;color:#64748b">Result / notes: ____________________________</div>';
+    html += '<div class="f-node">' +
+            '<div class="n-head"><span class="sop-node-id">[' + esc(k) + ']</span>' +
+            '<span class="f-type">' + esc(typeLabel) + (n.is_end ? ' &#9989;' : '') + '</span><span style="color:#94a3b8;font-size:0.78rem">' + esc(n.step || '') + '</span></div>' + body + '</div>';
+  });
+  html += '</div>';
+
+  html += '<div class="print-section"><h2>&#9989; Verification, Parts &amp; Sign-off</h2>' +
+          '<div class="print-check">&#9744; Re-test the symptom &mdash; fix confirmed working.</div>' +
+          '<div class="print-check">&#9744; Run key health checks &mdash; no new issues introduced.</div>' +
+          '<div class="print-check">Parts replaced / consumables: ________________________________</div>' +
+          '<div class="print-check">Final resolution summary: __________________________________</div>' +
+          '<div class="print-check">Technician signature: ________________ &nbsp; Date: ________________</div>' +
+          '</div>';
+
+  html += '</div>';
+  document.getElementById('app').innerHTML = html;
+}
+
+// Field repair log form. If outcome is "Resolved - New Solution Discovered" it
+// unlocks the "Promote New Solution to Permanent Library" button (when a source
+// playbook exists) after saving the ticket.
+function renderFieldRepairForm(id) {
+  const t = databank.find(x => x.id === id);
+  if (!t) { toast('Tree not found: ' + id, true); return; }
+  const nodeOpts = Object.keys(t.nodes || {}).map(k => {
+    const n = t.nodes[k];
+    const label = n.prompt || n.action || n.step || k;
+    return '<label class="nodelist-label"><input type="checkbox" value="' + esc(k) + '"> <b>[' + esc(k) + ']</b> ' + esc(label) + '</label>';
+  }).join('');
+  let html = '<div class="card" style="max-width:860px;margin:0 auto">' +
+      '<div class="step-label">&#128736;&#65039; Log Field Repair</div>' +
+      '<p class="muted">Record an on-site resolution for playbook <b>' + esc(t.id) + '</b>. This is written straight to the ticket history and exportable via CSV.</p>' +
+      '<div class="row">' +
+      '<div><label>Technician / Operator</label><input type="text" id="fr_op" value="' + esc(operatorName) + '"></div>' +
+      '<div><label>Site / Asset</label><input type="text" id="fr_asset" placeholder="e.g. Warehouse-4 / Server-Rack2"></div>' +
+      '</div>' +
+      '<div><label>Outcome</label><select id="fr_status">' +
+      '<option value="resolved">Resolved On-Site</option>' +
+      '<option value="resolved-new">Resolved — New Solution Discovered</option>' +
+      '<option value="escalated">Escalated (Tier 2 handoff)</option>' +
+      '</select></div>' +
+      '<div><label>Diagnosis / resolution notes</label><textarea id="fr_notes" rows="4" placeholder="Root cause, fix applied, any deviation from the playbook..."></textarea></div>' +
+      '<div style="margin-top:0.5rem"><b>Nodes followed (select all that apply)</b><div class="nodelist">' + nodeOpts + '</div></div>' +
+      '<div><label>Parts / consumables used</label><input type="text" id="fr_parts" placeholder="e.g. SATA cable, thermal paste"></div>' +
+      '<br><button class="btn-next" data-id="' + esc(t.id) + '" onclick="submitFieldRepair(this.dataset.id)">Save Field Repair Ticket</button>' +
+      '<button class="btn-reset" data-id="' + esc(t.id) + '" onclick="renderFieldWorksheet(this.dataset.id)">Cancel</button></div>';
+  document.getElementById('app').innerHTML = html;
+}
+
+// POST the field repair as a ticket with source=field-worksheet, then offer to
+// promote a found-new-solution playbook into the library editor.
+async function submitFieldRepair(id) {
+  const t = databank.find(x => x.id === id);
+  const operator = (document.getElementById('fr_op') || {}).value || '';
+  const asset = (document.getElementById('fr_asset') || {}).value || '';
+  const statusSel = (document.getElementById('fr_status') || {}).value || 'resolved';
+  const es = statusSel === 'escalated';
+  const notes = (document.getElementById('fr_notes') || {}).value || '';
+  const parts = (document.getElementById('fr_parts') || {}).value || '';
+  const nodeKeys = Array.prototype.slice.call(document.querySelectorAll('.nodelist input:checked')).map(cb => cb.value);
+  const audit = [];
+  audit.push('[' + new Date().toLocaleString() + '] FIELD REPAIR LOGGED: ' + (t ? t.symptom : id) + ' (' + id + ')');
+  if (operator) audit.push('[Field] Technician: ' + operator);
+  if (asset) audit.push('[Field] Site / Asset: ' + asset);
+  nodeKeys.forEach(k => { const n = t && t.nodes[k]; audit.push('[Field] Followed node [' + k + ']: ' + ((n && (n.prompt || n.action)) || '')); });
+  if (parts) audit.push('[Field] Parts used: ' + parts);
+  audit.push('[Field] Outcome: ' + (es ? 'ESCALATED - Tier 2 handoff' : (statusSel === 'resolved-new' ? 'RESOLVED - New solution discovered' : 'RESOLVED - On-site')));
+  const payload = {
+    tree_id: id,
+    symptom: t ? t.symptom : id,
+    category: t ? t.category : '',
+    severity: t ? t.severity : '',
+    operator: operator,
+    site_asset: asset,
+    parts_used: parts,
+    source: 'field-worksheet',
+    status: es ? 'escalated' : 'resolved',
+    notes: notes,
+    resolution: es ? 'ESCALATED TO TIER 2 - On-site handoff completed. See audit trail for detail.' : 'RESOLVED ON-SITE - ' + (notes || 'Fix applied and verified per field worksheet.'),
+    audit_trail: audit
+  };
+  try {
+    const res = await fetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    if (!res.ok) { toast('Failed to save field repair: ' + esc(d.error || res.status), true); return; }
+  } catch (e) { toast('Failed to save field repair.', true); return; }
+  await refreshTickets();
+  // Offer to promote a discovered new solution into the Visual Tree Editor.
+  if (statusSel === 'resolved-new') {
+    renderPromoteScreen(id, operator, asset, parts, notes, nodeKeys, audit);
+  } else {
+    toast('Field repair ticket saved.');
+    renderHistory('', 'field-worksheet');
+  }
+}
+
+function renderPromoteScreen(id, operator, asset, parts, notes, nodeKeys, audit) {
+  let html = '<div class="card" style="max-width:860px;margin:0 auto">' +
+      '<div class="step-label">&#11088; Field Repair Saved &mdash; Promote New Solution?</div>' +
+      '<p class="muted">You just discovered a fix that is not yet in the library. Work from a fresh playbook pre-filled with this repair&rsquo;s details, or branch off the existing playbook <b>' + esc(id) + '</b>. Either way it saves into the offline library for everyone in the field.</p>' +
+      '<div class="card edit-preview">' +
+      '<div class="cats"><span class="badge">Field Repair ' + esc(id) + '</span>' + (operator ? '<span class="badge">' + esc(operator) + '</span>' : '') + '</div>' +
+      '<div class="muted" style="margin-top:0.4rem">' + (asset ? 'Site/Asset: ' + esc(asset) + '<br>' : '') + (parts ? 'Parts: ' + esc(parts) + '<br>' : '') + (notes ? 'Notes: ' + esc(notes) : '') + '</div>' +
+      '</div>' +
+      '<div class="row edit-actions" style="margin-top:0.9rem">' +
+      '<button class="btn-next" onclick="promoteNewTree(\'new\')">&#10133; Create Brand-New Playbook</button>' +
+      '<button class="btn-next" data-id="' + esc(id) + '" onclick="promoteNewTree(\'branch\',this.dataset.id)">&#128279; Branch From Existing (' + esc(id) + ')</button>' +
+      '</div>' +
+      '<button class="btn-reset" onclick="renderHistory(\'\',\'field-worksheet\')">Not now &mdash; go to Field Dispatch tickets</button>' +
+      '</div>';
+  promoteCtx = { operator: operator, asset: asset, parts: parts, notes: notes, nodeKeys: nodeKeys, audit: audit };
+  document.getElementById('app').innerHTML = html;
+}
+
+let promoteCtx = null;
+
+// Seeds the Visual Tree Editor with a fresh (or branched) tree informed by the
+// saved field repair, prefilling symptom, category, keywords and nodes.
+// Returns a unique, tree-id-safe playbook id (no single quotes or spaces) that
+// does not collide with any existing library id. Prefixed playbook ids otherwise
+// collide across separate timestamp windows and silently overwrite library rows.
+function uniqueFwId(prefix) {
+  const base = (prefix || 'FW');
+  let id;
+  do {
+    id = base + '-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e5).toString(36);
+  } while (databank.some(x => x.id === id));
+  return id;
+}
+
+function promoteNewTree(mode, branchId) {
+  const ctx = promoteCtx || {};
+  let t;
+  if (mode === 'branch' && branchId) {
+    const src = databank.find(x => x.id === branchId);
+    if (src) {
+      t = JSON.parse(JSON.stringify(src));
+      // A branch is a derivative, never an in-place edit: always rebrand so
+      // saveTree adds it as a new entry instead of overwriting the source.
+      t.id = uniqueFwId('FW-' + branchId);
+    }
+  }
+  if (!t) {
+    t = {
+      id: uniqueFwId(),
+      category: (databank.find(x => x.id === branchId) || {}).category || '',
+      severity: (databank.find(x => x.id === branchId) || {}).severity || 'medium',
+      support_level: (databank.find(x => x.id === branchId) || {}).support_level || 'L1-Helpdesk',
+      symptom: '',
+      keywords: [],
+      step1_intake: ['Gather intake details for this field-repaired issue.'],
+      start_node: 'N1',
+      nodes: {
+        'N1': { step: 'Step 2 & 3: Theory & Test (Obvious)', prompt: 'Is the most obvious cause confirmed?', instruction: 'State the first obvious check here.', yes: 'N2', no: 'F1' },
+        'N2': { step: 'Step 4: Plan & Implement', action: 'Describe the fix for the confirmed cause here.', next: 'DONE' },
+        'F1': { step: 'Step 4: Plan & Implement', action: 'Describe the alternate action here.', next: 'DONE' },
+        'DONE': { step: 'Step 6: Document Findings', action: 'Ticket resolved. Document the outcome.', is_end: true }
+      }
+    };
+  }
+  if (ctx.notes) t.symptom = ctx.notes.slice(0, 120);
+  if (ctx.nodeKeys && ctx.nodeKeys.length && t.nodes) {
+    const clicked = ctx.nodeKeys.slice(0, 1)[0];
+    if (clicked && t.nodes[clicked]) {
+      const n = t.nodes[clicked];
+      t.symptom = t.symptom || ((n.prompt || n.action || 'Field repair for ' + t.id));
+    }
+  }
+  if (ctx.parts && (t.keywords || []).indexOf(ctx.parts) < 0) t.keywords = (t.keywords || []).concat([ctx.parts]);
+  if (ctx.asset && (t.keywords || []).indexOf(ctx.asset) < 0) t.keywords = (t.keywords || []).concat([ctx.asset]);
+  editorState = { isNew: false, tree: t };
+  renderTreeEditor(t);
 }
 
 /* ================= RUNBOOK IMPORTER (client-side) ================= */
