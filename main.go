@@ -26,7 +26,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v12.0"
+const APP_VERSION = "v12.1"
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -3193,9 +3193,10 @@ const htmlUI = `<!DOCTYPE html>
     --wb-bg:#0d1127; --wb-card:#161c3a; --wb-radius:12px; --wb-gap:14px;
     --wb-num:#f8fafc; --wb-mut:#94a3b8; --wb-track:#1e293b;
     --wb-sky:#38bdf8; --wb-mint:#10b981; --wb-rose:#f43f5e; --wb-amber:#f59e0b;
+    --wb-violet:#a78bfa; --wb-soft:#111a33; --wb-lbl:#2a3552; --wb-line:#283152; --wb-shadow:0 6px 18px rgba(0,0,0,.35);
   }
   .wb { display:grid; grid-template-columns:1.05fr 1.65fr 0.95fr; gap:16px; width:100%; box-sizing:border-box; align-items:stretch; margin-top:0.4rem; }
-  html[data-theme="light"] .wb { --wb-bg:#f1f5f9; --wb-card:#ffffff; --wb-num:#0f172a; --wb-mut:#64748b; --wb-track:#e2e8f0; }
+  html[data-theme="light"] .wb { --wb-bg:#f1f5f9; --wb-card:#ffffff; --wb-num:#0f172a; --wb-mut:#64748b; --wb-track:#e2e8f0; --wb-soft:#f8fafc; --wb-lbl:#cbd5e1; --wb-line:#e2e8f0; --wb-shadow:0 6px 18px rgba(100,116,139,.15); }
   .wb-card { background:var(--wb-card); padding:16px 16px; display:flex; flex-direction:column;
     border-radius:var(--wb-radius); box-shadow:0 10px 26px rgba(0,0,0,.22); min-height:0; }
   .wb-card .wb-h { display:flex; align-items:center; gap:8px; margin:0 0 12px; font-size:0.72rem;
@@ -3278,12 +3279,62 @@ const htmlUI = `<!DOCTYPE html>
   @media (max-width: 1024px) { .wb { grid-template-columns:1fr 1fr; } .wb-col:last-child { grid-column:1/-1; } }
   @media (max-width: 720px) { .wb { grid-template-columns:1fr; } .wb-gauges { grid-template-columns:1fr; } }
   html[data-theme="light"] .ctl-footer { color:#64748b; } html[data-theme="light"] .ctl-footer .clock { color:#0f172a; }
+
+  /* ============ v12.1 Wallboard interactivity + bento widgets ============ */
+  .clicky { cursor:pointer; transition:transform .08s ease, box-shadow .12s ease, background .12s ease; }
+  .clicky:hover { transform:translateY(-1px); }
+  .wb-bar-row.clicky:hover .wb-bar-fill { filter:brightness(1.25); }
+  .wb-bar-row.clicky:hover, .lb-row.lb-click:hover, .queue-table tr.qrow:hover, .fi.clicky:hover, .wb-p1.clicky:hover, .wb-dock.clicky:hover { box-shadow:var(--wb-shadow); border-color:var(--wb-lbl); }
+
+  .wb-tier-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:var(--wb-gap); }
+  .wb-tier { border:1px solid var(--wb-lbl); border-radius:var(--wb-radius); padding:14px 10px; text-align:center; background:var(--wb-soft); display:flex; flex-direction:column; align-items:center; gap:4px; }
+  .wb-tier.t1 { border-color:rgba(2,132,199,.5); } .wb-tier.t2 { border-color:rgba(124,58,237,.5); } .wb-tier.t3 { border-color:rgba(234,88,12,.5); }
+  .wb-tier:hover { background:var(--wb-card); }
+  .wb-tier-e { font-size:1.5rem; line-height:1; }
+  .wb-tier-n { font-weight:800; font-size:1.15rem; color:var(--wb-num); }
+  .wb-tier-nm { font-size:.68rem; color:var(--wb-mut); }
+  .wb-tier-c { font-size:.66rem; color:var(--wb-sky); margin-top:3px; padding:2px 8px; border-radius:20px; background:rgba(56,189,248,.12); }
+
+  .wb-cta-wrap { margin-top:12px; text-align:center; }
+  .wb-cta { width:100%; padding:12px 16px; border-radius:var(--wb-radius); border:1px dashed var(--wb-sky); background:rgba(56,189,248,.08); color:var(--wb-num); font-weight:700; font-size:.86rem; cursor:pointer; }
+  .wb-cta:hover { background:rgba(56,189,248,.2); border-style:solid; }
+  .wb-cta .wbhint { font-size:.66rem; margin-left:8px; padding:2px 7px; border-radius:5px; border:1px solid var(--wb-lbl); color:var(--wb-mut); }
+
+  .queue-table tr.qsep td { padding:6px 10px !important; font-size:.66rem; letter-spacing:.04em; color:var(--wb-mut); border-bottom:1px solid var(--wb-line); }
+  .queue-table tr.qrow { cursor:pointer; }
+  .queue-table tr.qrow td { transition:background .12s ease; }
+  .queue-table tr.qrow:hover td { background:rgba(56,189,248,.07); }
+  .queue-table tr.qjob td .sen { color:var(--wb-amber); }
+
+  .wb-p1-grid { display:flex; flex-direction:column; gap:10px; }
+  .wb-p1 { border:1px solid var(--wb-lbl); border-radius:var(--wb-radius); padding:12px 14px; background:var(--wb-soft); }
+  .wb-p1-top { display:flex; align-items:center; gap:8px; }
+  .wb-p1-id { font-weight:800; font-size:.72rem; color:var(--wb-rose); letter-spacing:.03em; }
+  .wb-p1-sym { font-size:.8rem; color:var(--wb-num); margin:6px 0; line-height:1.3; }
+  .wb-p1-act { display:flex; gap:8px; }
+  .wb-p1-act .gi-btn { padding:5px 10px; font-size:.7rem; }
+
+  .wb-dock-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .wb-dock { border:1px solid var(--wb-lbl); border-radius:var(--wb-radius); padding:14px 10px; text-align:center; background:var(--wb-soft); font-size:.76rem; font-weight:700; color:var(--wb-num); display:flex; flex-direction:column; align-items:center; gap:6px; }
+  .wb-dock:hover { background:var(--wb-card); }
+  .wb-dock-i { font-size:1.4rem; line-height:1; }
+
+  .wb-probe .in { background:var(--wb-soft); border:1px solid var(--wb-lbl); border-radius:8px; color:var(--wb-num); padding:8px 10px; font-size:.8rem; }
+  .wb-probe .in:focus { outline:none; border-color:var(--wb-sky); }
+  .wb-probe-cards { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+  .wb-pport { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.68rem; border:1px solid var(--wb-lbl); border-radius:6px; padding:2px 7px; }
+  .wb-pport.pp-open { color:#10b981; border-color:rgba(16,185,129,.4); }
+  .wb-pport.pp-closed { color:#f43f5e; border-color:rgba(244,63,94,.4); }
+  .wb-probe .ok { color:#10b981; } .wb-probe .bad { color:#f43f5e; } .wb-probe .warn { color:#f59e0b; } .wb-probe .muted { color:var(--wb-mut); }
+  .wb-probe-verdict { margin-top:8px; font-weight:800; font-size:.82rem; }
+  .wbp-ok { color:#10b981; } .wbp-bad { color:#f43f5e; }
+  .wb-probe-actions { margin-top:10px; display:flex; gap:8px; flex-wrap:wrap; }
 </style>
 
 </head>
  <body>
 <div class="appbar">
-   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v12.0</span></div>
+   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v12.1</span></div>
    <span class="appbar-tabs"></span>
    <span class="spacer"></span>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
@@ -4503,7 +4554,9 @@ function techLeaderboard(tix, n) {
   const maxRes = Math.max.apply(null, rows.map(r => r.resolved).concat([1]));
   let html = '';
   rows.forEach((r, i) => {
-    html += '<div class="lb-row"><div class="lb-rank r' + (i + 1) + '">' + (i + 1) + '</div>' +
+    const nameEsc = esc(r.name).replace(/'/g, "&#39;");
+    html += '<div class="lb-row lb-click" onclick="goQueueByOperator(\'' + nameEsc + '\')" title="Filter Ticket History for ' + esc(r.name) + '">' +
+      '<div class="lb-rank r' + (i + 1) + '">' + (i + 1) + '</div>' +
       '<div class="lb-name">' + esc(r.name) + '</div>' +
       '<div class="lb-bar"><i style="width:' + (r.resolved / maxRes * 100) + '%"></i></div>' +
       '<div class="lb-num">' + r.resolved + '/' + r.total + '</div></div>';
@@ -4537,6 +4590,76 @@ function goCatalog(domain) {
   if (typeof showTab === 'function') showTab('catalog');
   else if (typeof renderHome === 'function') renderHome('');
 }
+// Open the catalog pre-filtered to an exact playbook domain/category.
+function goCatalogCategory(cat) {
+  if (typeof activeSupportLevel !== 'undefined') activeSupportLevel = 'All';
+  if (typeof activeSeverity !== 'undefined') activeSeverity = 'All';
+  if (typeof activeCategory !== 'undefined') activeCategory = cat || 'All';
+  if (typeof homeQuery !== 'undefined') homeQuery = '';
+  try { if (location.hash !== '#/catalog') { location.hash = '#/catalog'; } else if (typeof showTab === 'function') { showTab('catalog'); renderHome(''); } } catch (e) {}
+}
+// Open the catalog pre-filtered to a Support Tier (L1 / L2 / L3).
+function goCatalogTier(tier) {
+  if (typeof activeSupportLevel !== 'undefined') activeSupportLevel = tier || 'All';
+  if (typeof activeSeverity !== 'undefined') activeSeverity = 'All';
+  if (typeof activeCategory !== 'undefined') activeCategory = 'All';
+  if (typeof homeQuery !== 'undefined') homeQuery = '';
+  try { if (location.hash !== '#/catalog') { location.hash = '#/catalog'; } else if (typeof showTab === 'function') { showTab('catalog'); renderHome(''); } } catch (e) {}
+}
+// Jump to Ticket History filtered by a given operator.
+function goQueueByOperator(op) {
+  try { if (typeof showTab === 'function') showTab('history'); if (typeof renderHistory === 'function') { historyFilterPill = 'all'; renderHistory((op || '').trim()); } } catch (e) {}
+}
+// Jump straight to Ticket History (alert hero + activity feed targets).
+function goTicketHistory() {
+  if (typeof showTab === 'function') showTab('history');
+  else if (typeof navigate === 'function') navigate(['tickets']);
+}
+// Quick-launch helpers for the operations dock.
+function openBookExport(){ if (typeof openBookExporter === 'function') openBookExporter(); else toast('Book exporter unavailable.', true); }
+function downloadExe(){ if (typeof downloadWindowsExe === 'function') downloadWindowsExe(); else window.location.href = '/api/download/windows-exe'; }
+function goFieldLog(){ if (typeof navigate === 'function') navigate(['field-log']); else if (typeof showTab === 'function') showTab('field-log'); }
+function goProbe(){ if (typeof showTab === 'function') showTab('probe'); else if (typeof navigate === 'function') navigate(['probe']); }
+// Inline Quick Network Probe from the wallboard card.
+function wbQuickProbe() {
+  const host = (document.getElementById('wb-probe-host') ? document.getElementById('wb-probe-host').value : '').trim();
+  const portsStr = document.getElementById('wb-probe-ports') ? document.getElementById('wb-probe-ports').value : '';
+  const out = document.getElementById('wb-probe-out');
+  if (!host) { if (out) out.innerHTML = '<div class="bad">Enter a hostname or IP address.</div>'; return; }
+  const ports = portsStr ? portsStr.split(',').map(x => parseInt(x, 10)).filter(n => !isNaN(n) && n > 0 && n < 65536) : [];
+  if (out) out.innerHTML = '<div class="muted">Probing <b>' + esc(host) + '</b>… strict 3s timeout.</div>';
+  const btn = document.getElementById('wb-probe-go');
+  if (btn) { btn.disabled = true; btn.textContent = 'Probing…'; }
+  fetch('/api/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: host, ports: ports }) })
+    .then(r => r.json())
+    .then((res) => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Probe'; }
+      if (!out) return;
+      lastProbe = res; probeTabResult = res;
+      const dns = res.dns ? (res.dns.resolved ? '<span class="ok">&#10003; ' + esc((res.dns.ips || []).join(', ')) + '</span>' : '<span class="bad">DNS fail</span>') : '<span class="muted">n/a</span>';
+      const icm = res.icmp ? (res.icmp.success ? '<span class="ok">' + res.icmp.latency_ms.toFixed(1) + ' ms</span>' : '<span class="warn">unavailable</span>') : '<span class="muted">n/a</span>';
+      const tcps = (res.ports || []).map(p =>
+        '<span class="wb-pport ' + (p.open ? 'pp-open' : 'pp-closed') + '" title="TCP ' + p.port + ' ' + (p.open ? 'open ' + (p.latency_ms ? p.latency_ms.toFixed(1) + 'ms' : '') : (p.error || 'closed')) + '">' + p.port + ':' + (p.open ? 'OPEN' : '---') + '</span>').join('');
+      const verdict = res.open_all ? '<span class="wbp-ok">&#10003; Host reachable</span>' : '<span class="wbp-bad">&#9888; Reachability problem</span>';
+      out.innerHTML = '<div class="wb-probe-cards"><span class="wb-pport"><b>' + esc(res.host) + '</b></span>' +
+        '<span class="wb-pport">DNS ' + dns + '</span>' +
+        '<span class="wb-pport">Ping ' + icm + '</span>' + tcps + '</div>' +
+        '<div class="wb-probe-verdict">' + verdict + '</div>' +
+        '<div class="wb-probe-actions"><button class="gi-btn" onclick="goProbe()">&#128269; Open Full Probe</button>' +
+        (typeof attachProbeToTicket === 'function' && lastProbe ? '<button class="gi-btn" data-id="x" onclick="attachProbeToTicket()">&#128203; Attach to Ticket</button>' : '') + '</div>';
+    })
+    .catch((e) => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Run Probe'; }
+      if (out) out.innerHTML = '<div class="bad">Probe failed: ' + esc(e.message) + '</div>';
+    });
+}
+// Dock shortcut: reveal + trigger the inline Quick Network Probe widget.
+function runWallProbe() {
+  const el = document.getElementById('wb-probe-host');
+  try { if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.focus(); } } catch (e) {}
+  if (el && el.value) wbQuickProbe();
+}
+
 async function renderWallboard() {
   const app = document.getElementById('app');
   if (!app) return;
@@ -4555,16 +4678,36 @@ async function renderWallboard() {
   const avgSteps = a ? (a.average_steps_to_resolve || 3.8) : 3.8;
   const weeklyVelocity = Math.max(0, Math.min(100, resolvedCount ? (resolvedCount / Math.max(1, totalCount) * 160) : 0));
 
-  // Domain coverage bars (clickable -> catalog)
+  // Domain coverage bars (clickable -> catalog pre-filtered to that category)
   const cats = categories();
   const catEntries = Object.keys(cats).sort((p, q) => cats[q] - cats[p]).slice(0, 8);
   const catMax = Math.max.apply(null, catEntries.map(c => cats[c]).concat([1]));
   const covBars = catEntries.map(c =>
-    '<div class="wb-bar-row" style="cursor:pointer;font-size:.72rem" onclick="goCatalog(\'' + esc(c) + '\')" title="Open catalog filtered to ' + esc(c) + '">' +
+    '<div class="wb-bar-row clicky" style="font-size:.72rem" onclick="goCatalogCategory(\'' + esc(c).replace(/'/g, "&#39;") + '\')" title="Open catalog filtered to ' + esc(c) + '">' +
       '<span class="wb-bar-label" style="width:40%">' + esc(c) + '</span>' +
       '<span class="wb-bar-track"><span class="wb-bar-fill" style="width:' + (cats[c] / catMax * 100) + '%"></span></span>' +
       '<span class="wb-bar-val">' + cats[c] + '</span>' +
     '</div>').join('');
+
+  // Live playbook counts per Support Tier for the Quick-Launch tiles.
+  const tierCounts = { 'L1-Helpdesk': 0, 'L2-SysAdmin': 0, 'L3-Architect': 0 };
+  databank.forEach(t => { const k = 'L' + ((t.support_level || 'L1-Helpdesk').indexOf('L2') === 0 ? '2-SysAdmin' : ((t.support_level || 'L1-Helpdesk').indexOf('L3') === 0 ? '3-Architect' : '1-Helpdesk')); tierCounts[k] = (tierCounts[k] || 0) + 1; });
+  const tierTiles = SUPPORT_LEVELS.map((lv, i) =>
+    '<div class="wb-tier' + (i === 0 ? ' t1' : (i === 1 ? ' t2' : ' t3')) + ' clicky" onclick="goCatalogTier(\'' + lv + '\')" title="Open catalog filtered to ' + lv + '">' +
+      '<div class="wb-tier-e">' + (i === 0 ? '&#128682;' : (i === 1 ? '&#128736;' : '&#128264;')) + '</div>' +
+      '<div class="wb-tier-n">' + lv.split('-')[0] + '</div>' +
+      '<div class="wb-tier-nm">' + lv.split('-')[1] + '</div>' +
+      '<div class="wb-tier-c">' + (tierCounts[lv] || 0) + ' playbooks</div>' +
+    '</div>').join('');
+
+  const alertHero = openCount > 0
+    ? '<div class="wb-alert clicky" style="margin-top:12px" onclick="goTicketHistory()" title="Open Ticket History">' +
+        '<span class="bang">!</span>' +
+        '<div><div class="a-t">' + openCount + ' open / ' + escCount + ' escalated tickets need action</div>' +
+        '<div class="a-c">Click to open Ticket History.</div></div></div>'
+    : '<div class="wb-health clicky" style="margin-top:12px" onclick="goTicketHistory()" title="Open Ticket History">' +
+        '<span class="hring">&#10003;</span>' +
+        '<div><div class="h-t">All clear — no open tickets</div><div class="a-c">Click to open Ticket History.</div></div></div>';
 
   // Left rail cards
   const left =
@@ -4583,30 +4726,66 @@ async function renderWallboard() {
       '<div class="wb-card">' +
         '<div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>First-Contact Resolution</div>' +
         '<div class="wb-gauges">' + gaugeSVG('First-Contact Resolve', Math.round(resRate), '#f59e0b', resRate.toFixed(1) + '%') + '</div>' +
-        (openCount > 0
-          ? '<div class="wb-alert" style="margin-top:12px"><span class="bang">!</span>' +
-            '<div><div class="a-t">' + openCount + ' open / ' + escCount + ' escalated tickets need action</div>' +
-            '<div class="a-c">Review the queue below or open Ticket History.</div></div></div>'
-          : '<div class="wb-health" style="margin-top:12px"><span class="hring">&#10003;</span>' +
-            '<div><div class="h-t">All clear — no open tickets</div><div class="a-c">Queue is up to date.</div></div></div>')
+        alertHero +
+      '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-violet)"></span>Support Tier Quick-Launch</div>' +
+        '<div class="wb-tier-grid">' + tierTiles + '</div>' +
       '</div>' +
     '</div>';
 
-  // Center: Live Ticket & Diagnostic Queue
+  // Center: Live Ticket & Diagnostic Queue + P1 Critical Runbooks
   const sevCls = (s) => { const x = ((s || '').toUpperCase()); return x.indexOf('P1') === 0 ? 'sev-hi' : (x.indexOf('P2') === 0 ? 'sev-md' : (x.indexOf('P4') === 0 ? 'sev-lo' : 'sev-md')); };
   const stCls = (s) => { const x = (s || '').toLowerCase(); return x === 'resolved' ? 'st-resolved' : (x === 'escalated' ? 'st-escalated' : 'st-open'); };
-  const rows = tix.slice(0, 8).map(t =>
-    '<tr><td class="sen">' + esc(t.id || '') + '</td>' +
-    '<td>' + esc(t.symptom || '') + '</td>' +
-    '<td class="tier">' + esc((t.source || t.tree_id || '')) + '</td>' +
-    '<td><span class="sev-pill ' + sevCls(t.severity || (t.tree_id || '')) + '">' + esc((t.severity || 'P3')) + '</span></td>' +
-    '<td><span class="st-pill ' + stCls(t.status) + '">' + esc(t.status || 'open') + '</span></td></tr>').join('');
+
+  // Active jobs from the job tracker — click-to-resume each row.
+  const jobs = (typeof activeJobs !== 'undefined' && Array.isArray(activeJobs)) ? activeJobs : [];
+  const jobRows = jobs.slice(-4).reverse().map(j =>
+    '<tr class="qrow qjob" onclick="startSelectedJob(\'' + esc(j.treeId || '').replace(/'/g, "&#39;") + '\')" title="Resume active job ' + esc(j.treeId || '') + '">' +
+      '<td class="sen">&#9654; ' + esc(j.treeId || '') + '</td>' +
+      '<td>' + esc(j.symptom || '') + '</td>' +
+      '<td class="tier">' + esc(j.operator || 'active') + '</td>' +
+      '<td><span class="sev-pill sev-md">RUN</span></td>' +
+      '<td><span class="st-pill st-open">active</span></td></tr>').join('');
+
+  // Every ticket row click-to-view its diagnostic report.
+  const ticketRows = tix.slice(0, 6).map(t =>
+    '<tr class="qrow" onclick="printTicket(\'' + esc(t.id || '').replace(/'/g, "&#39;") + '\')" title="Open diagnostic report for ' + esc(t.id || '') + '">' +
+      '<td class="sen">' + esc(t.id || '') + '</td>' +
+      '<td>' + esc(t.symptom || '') + '</td>' +
+      '<td class="tier">' + esc((t.source || t.tree_id || '')) + '</td>' +
+      '<td><span class="sev-pill ' + sevCls(t.severity || (t.tree_id || '')) + '">' + esc((t.severity || 'P3')) + '</span></td>' +
+      '<td><span class="st-pill ' + stCls(t.status) + '">' + esc(t.status || 'open') + '</span></td></tr>').join('');
+
+  const queueBody =
+    (jobRows || '') +
+    (jobRows && ticketRows ? '<tr class="qsep"><td colspan="5">&#128203; Recent Diagnostic Reports — click any row to view</td></tr>' : '') +
+    (ticketRows || '') +
+    ((!jobRows && !ticketRows)
+      ? '<tr><td colspan="5" class="muted">No active jobs or tickets yet.</td></tr>'
+      : '');
+  const triageCta = (!jobRows && !ticketRows)
+    ? '<div class="wb-cta-wrap"><button class="wb-cta" onclick="openPalette()" title="Launch first triage / diagnosis (Ctrl+K)">&#9654; + Launch First Triage <span class="wbhint">Ctrl+K</span></button></div>'
+    : '<div class="wb-cta-wrap"><button class="wb-cta" onclick="openPalette()" title="Launch a new diagnosis (Ctrl+K)">&#9881; + New Diagnosis <span class="wbhint">Ctrl+K</span></button></div>';
+
+  // Top P1 Critical runbooks — launch in 1 click.
+  const p1pool = databank.filter(t => (t.severity || '').toUpperCase().indexOf('P1') === 0).slice(0, 7);
+  const p1Cards = p1pool.map(t =>
+    '<div class="wb-p1 clicky" onclick="startTree(\'' + esc(t.id).replace(/'/g, "&#39;") + '\')" title="Launch ' + esc(t.symptom) + '">' +
+      '<div class="wb-p1-top"><span class="wb-p1-id">' + esc(t.id) + '</span>' + supportLevelBadge(t.support_level) + '</div>' +
+      '<div class="wb-p1-sym">' + esc(t.symptom) + '</div>' +
+      '<div class="wb-p1-act">' +
+        '<button class="gi-btn" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();startTree(this.dataset.id)">&#9654; Start</button>' +
+        '<button class="gi-btn" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
+      '</div></div>').join('');
+
   const center =
     '<div class="wb-col">' +
       '<div class="wb-card">' +
         '<div class="wb-h"><span class="dot" style="background:var(--wb-rose)"></span>Live Ticket &amp; Diagnostic Queue <span style="margin-left:auto">' + totalCount + ' total</span></div>' +
         '<table class="queue-table"><thead><tr><th>ID</th><th>Subject / Symptom</th><th>Tier</th><th>Severity</th><th>Status</th></tr></thead>' +
-        '<tbody>' + (rows || '<tr><td colspan="5" class="muted">No tickets recorded.</td></tr>') + '</tbody></table>' +
+        '<tbody>' + queueBody + '</tbody></table>' +
+        triageCta +
       '</div>' +
       '<div class="wb-card">' +
         '<div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Queue Health</div>' +
@@ -4616,14 +4795,28 @@ async function renderWallboard() {
           gaugeSVG('Open', Math.max(0, Math.min(100, totalCount ? (openCount / totalCount * 100) : 0)), '#38bdf8', openCount + ' open') +
         '</div>' +
       '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-rose)"></span>High-Priority P1 Incident Runbooks</div>' +
+        '<div class="wb-p1-grid">' + (p1Cards || '<div class="muted">No P1-Critical playbooks loaded.</div>') + '</div>' +
+      '</div>' +
     '</div>';
 
-  // Right: leaderboard + clock + activity feed
+  // Right: leaderboard + clock + activity feed + quick ops dock + inline probe
   const lb = (typeof techLeaderboard === 'function') ? techLeaderboard(tix, 5)
     : '<div class="muted">No data yet.</div>';
   const feedEntries = (auditLog || []).slice(-4).reverse().map(m =>
-    '<div class="fi"><span class="dot" style="width:6px;height:6px;margin-top:5px;flex:none;background:var(--wb-sky)"></span>' +
-    '<div><div>' + esc(String(m).replace(/\[[^\]]*\]\s*/, '')) + '</div><div class="rt">' + esc(String(m).match(/^\[[^\]]*\]/)?.[0] || '') + '</div></div></div>').join('');
+    '<div class="fi clicky" onclick="goTicketHistory()" title="Open Ticket History">' +
+      '<span class="dot" style="width:6px;height:6px;margin-top:5px;flex:none;background:var(--wb-sky)"></span>' +
+      '<div><div>' + esc(String(m).replace(/\[[^\]]*\]\s*/, '')) + '</div><div class="rt">' + esc(String(m).match(/^\[[^\]]*\]/)?.[0] || '') + '</div></div></div>').join('');
+  const dockTiles =
+    '<div class="wb-dock clicky" onclick="goFieldLog()" title="Log an ad-hoc field repair">' +
+      '<div class="wb-dock-i">&#128736;</div><div>Log Field Repair</div></div>' +
+    '<div class="wb-dock clicky" onclick="runWallProbe()" title="Run a quick network probe">' +
+      '<div class="wb-dock-i">&#128269;</div><div>Live Network Probe</div></div>' +
+    '<div class="wb-dock clicky" onclick="openBookExport()" title="Export a curated runbook as a book">' +
+      '<div class="wb-dock-i">&#128214;</div><div>Export Book</div></div>' +
+    '<div class="wb-dock clicky" onclick="downloadExe()" title="Download the portable Windows build">' +
+      '<div class="wb-dock-i">&#11015;</div><div>Get Windows EXE</div></div>';
   const right =
     '<div class="wb-col">' +
       '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>Live NOC Clock</div>' +
@@ -4642,6 +4835,19 @@ async function renderWallboard() {
       '</div>' +
       '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Recent Operator Activity</div>' +
         '<div class="wb-feed">' + (feedEntries || '<div class="muted">No activity yet.</div>') + '</div>' +
+      '</div>' +
+      '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-violet)"></span>Quick Operations Dock</div>' +
+        '<div class="wb-dock-grid">' + dockTiles + '</div>' +
+      '</div>' +
+      '<div class="wb-card"><div class="wb-h"><span class="dot" style="background:var(--wb-sky)"></span>Quick Network Probe</div>' +
+        '<div class="wb-probe">' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<input class="in" id="wb-probe-host" placeholder="Host or IP (e.g. 192.168.1.1)" value="' + esc((lastProbe && lastProbe.host) || '') + '" style="flex:1;min-width:140px"/>' +
+          '<input class="in" id="wb-probe-ports" placeholder="Ports (e.g. 22,80,443)" style="width:120px"/>' +
+          '<button id="wb-probe-go" class="gi-btn" onclick="wbQuickProbe()">&#128269; Run Probe</button>' +
+        '</div>' +
+        '<div id="wb-probe-out" style="margin-top:8px;min-height:18px"></div>' +
+        '</div>' +
       '</div>' +
     '</div>';
 
@@ -6830,6 +7036,10 @@ showTab('wallboard');
       if (typeof stepBack === 'function') stepBack();
     }
   });
+
+  /* expose job state + resume/start for the wallboard queue */
+  window.activeJobs = activeJobs;
+  window.startSelectedJob = startSelectedJob;
 
   /* refresh the jobs pill after initial render */
   if (typeof window.DOMContentLoaded_Jobs != 'undefined' || !document.querySelector || document.readyState === 'complete') saveJobs();
