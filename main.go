@@ -2155,10 +2155,137 @@ const htmlUI = `<!DOCTYPE html>
     body.book-printing .bk-step, body.book-printing .bk-cmd { background:#ffffff !important; color:#000000 !important; border-color:#000000 !important; }
     .book-cover, .book-toc, .book-chapter-divider, .bk-playbook { break-before:page; page-break-before:always; }
   }
+
+  /* ================= 2026 Modernization: Midnight NOC + Daylight themes ================= */
+  :root {
+    --noc-bg:#060913; --noc-bg2:#0a0f1e; --noc-panel:#111a2e; --noc-panel2:#1e293b;
+    --noc-border:#24344d; --noc-text:#e2e8f0; --noc-muted:#94a3b8;
+    --noc-cyan:#38bdf8; --noc-indigo:#818cf8; --noc-emerald:#10b981; --noc-amber:#f59e0b; --noc-red:#ef4444;
+    --app-h:58px; --rail-w:230px;
+  }
+  html[data-theme="light"] {
+    --noc-bg:#f1f5f9; --noc-bg2:#e8eef7; --noc-panel:#ffffff; --noc-panel2:#f8fafc;
+    --noc-border:#cbd5e1; --noc-text:#0f172a; --noc-muted:#475569;
+    --noc-cyan:#0284c7; --noc-indigo:#4f46e5; --noc-emerald:#059669; --noc-amber:#d97706; --noc-red:#dc2626;
+  }
+  body { background:var(--noc-bg); color:var(--noc-text); transition:background .25s ease,color .25s ease; }
+
+  /* --- Persistent top app bar --- */
+  .appbar { position:sticky; top:0; z-index:120; display:flex; align-items:center; gap:10px;
+    height:var(--app-h); padding:0 16px; background:rgba(10,15,30,.72); backdrop-filter:blur(12px);
+    -webkit-backdrop-filter:blur(12px); border-bottom:1px solid var(--noc-border); }
+  html[data-theme="light"] .appbar { background:rgba(255,255,255,.72); }
+  .appbar .brand { display:flex; align-items:center; gap:10px; font-weight:800; }
+  .appbar .brand .logo { width:32px; height:32px; border-radius:8px; display:flex; align-items:center; justify-content:center;
+    font-weight:800; font-size:.9rem; color:#0b1020; background:linear-gradient(135deg,#0ea5e9,#6366f1); }
+  .appbar .spacer { flex:1; }
+  .appbar button { background:var(--noc-panel); color:var(--noc-text); border:1px solid var(--noc-border);
+    border-radius:8px; font-size:.85rem; cursor:pointer; padding:8px 12px; display:inline-flex; align-items:center; gap:7px; }
+  .appbar button:hover { border-color:var(--noc-cyan); }
+  .appbar .pill { background:var(--noc-panel); border:1px solid var(--noc-border); border-radius:20px;
+    padding:7px 14px; font-size:.82rem; cursor:pointer; display:inline-flex; align-items:center; gap:7px; color:var(--noc-text); }
+  .appbar .pill .n { display:inline-flex; min-width:20px; height:20px; border-radius:10px; align-items:center; justify-content:center;
+    background:var(--noc-cyan); color:#0b1020; font-weight:800; font-size:.78rem; padding:0 5px; }
+  .appbar .ico-btn { padding:8px; border-radius:8px; }
+  .kbd { font-family:monospace; background:var(--noc-panel2); border:1px solid var(--noc-border); border-radius:4px;
+    padding:1px 5px; font-size:.78rem; color:var(--noc-muted); }
+
+  /* --- Inline SVG icon base --- */
+  .icon { width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+
+  /* --- Command Palette overlay --- */
+  .overlay { position:fixed; inset:0; background:rgba(3,6,14,.6); z-index:200; display:flex; align-items:flex-start; justify-content:center; padding-top:12vh; }
+  .palette { width:min(620px,92vw); background:var(--noc-panel); border:1px solid var(--noc-border); border-radius:14px;
+    box-shadow:0 24px 70px rgba(0,0,0,.5); overflow:hidden; }
+  .palette input { width:100%; box-sizing:border-box; background:transparent; border:none; border-bottom:1px solid var(--noc-border);
+    padding:18px 20px; font-size:1.05rem; color:var(--noc-text); margin:0; }
+  .palette .pr { max-height:52vh; overflow:auto; }
+  .palette .pi { display:flex; align-items:center; gap:10px; padding:11px 20px; cursor:pointer; color:var(--noc-text); }
+  .palette .pi:hover, .palette .pi.sel { background:var(--noc-panel2); }
+  .palette .pi .hint { margin-left:auto; color:var(--noc-muted); font-size:.78rem; }
+  .palette .pk { padding:8px 20px; color:var(--noc-muted); font-size:.7rem; text-transform:uppercase; letter-spacing:.08em; }
+  .palette .selected { background:rgba(56,189,248,.18); border-left:3px solid var(--noc-cyan); box-sizing:border-box; }
+
+  /* --- Active Jobs drawer --- */
+  .drawer { position:fixed; top:0; right:0; bottom:0; width:min(420px,92vw); background:var(--noc-panel);
+    border-left:1px solid var(--noc-border); z-index:210; display:flex; flex-direction:column; transform:translateX(105%);
+    transition:transform .22s ease; }
+  .drawer.open { transform:translateX(0); }
+  .drawer .dh { display:flex; align-items:center; gap:10px; padding:16px 18px; border-bottom:1px solid var(--noc-border); font-weight:800; }
+  .drawer .dh .spacer { flex:1; }
+  .drawer .job { padding:14px 18px; border-bottom:1px solid var(--noc-border); }
+  .drawer .job .t { font-weight:700; margin-bottom:2px; }
+  .drawer .job .m { color:var(--noc-muted); font-size:.82rem; }
+  .drawer .job .btns { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+  .drawer .job .jbtn { font-size:.78rem; padding:6px 10px; border-radius:7px; border:1px solid var(--noc-border);
+    background:var(--noc-panel2); color:var(--noc-text); cursor:pointer; }
+
+  /* --- Light theme override layer (applied on top of legacy hardcoded palette) --- */
+  html[data-theme="light"] body { background:#f1f5f9; color:#0f172a; }
+  html[data-theme="light"] .container { background:transparent; }
+  html[data-theme="light"] .kpi-card, html[data-theme="light"] .ws-topbar, html[data-theme="light"] .ws-card,
+  html[data-theme="light"] .card, html[data-theme="light"] .node-box, html[data-theme="light"] .exp-box,
+  html[data-theme="light"] .print-report, html[data-theme="light"] .sop-manual-tree, html[data-theme="light"] .rail,
+  html[data-theme="light"] .right-rail, html[data-theme="light"] .center-grid, html[data-theme="light"] .quick-nav button,
+  html[data-theme="light"] .imp-preview, html[data-theme="light"] .modal, html[data-theme="light"] .field-card,
+  html[data-theme="light"] .book-page, html[data-theme="light"] table.ref th, html[data-theme="light"] table.ref td {
+    background:#ffffff; border-color:#cbd5e1; color:#0f172a; }
+  html[data-theme="light"] .kpi-card .k, html[data-theme="light"] .kpi-card .v small,
+  html[data-theme="light"] .ws-topbar .label, html[data-theme="light"] .muted, html[data-theme="light"] .cmd-sub,
+  html[data-theme="light"] .subtitle { color:#64748b; }
+  html[data-theme="light"] input[type="text"], html[data-theme="light"] textarea, html[data-theme="light"] select {
+    background:#ffffff; color:#0f172a; border-color:#cbd5e1; }
+  html[data-theme="light"] .cmd-block, html[data-theme="light"] .choice-btn, html[data-theme="light"] .pill,
+  html[data-theme="light"] .copy-btn { background:#f1f5f9; border-color:#cbd5e1; color:#0f172a; }
+  html[data-theme="light"] .tabs { border-bottom-color:#cbd5e1; }
+  html[data-theme="light"] .tab { background:#ffffff; border-color:#cbd5e1; color:#0f172a; }
+  html[data-theme="light"] .tab.active { background:#0ea5e9; color:#fff; border-color:#0ea5e9; }
+  html[data-theme="light"] .cat-item, html[data-theme="light"] .sev-btn, html[data-theme="light"] .rail-search input,
+  html[data-theme="light"] .search-wrap input[type="text"] { color:#0f172a; }
+  html[data-theme="light"] h1, html[data-theme="light"] h2, html[data-theme="light"] h3,
+  html[data-theme="light"] .step-label, html[data-theme="light"] .cmd-title { color:#0f172a; }
+  html[data-theme="light"] .cmd-title span { color:#0284c7; }
+  html[data-theme="light"] .cmd-logo { color:#fff; }
+
+  /* --- Toast refinement for new shell --- */
+  body .toast { opacity:1; transition:opacity .2s ease, transform .2s ease; }
+  body .toast.hidden { opacity:0; transform:translateY(10px); pointer-events:none; }
+  .toast.err { background:#7f1d1d !important; border-color:#ef4444 !important; }
+  @media (max-width:760px){
+    html[data-theme="light"] .kpi-card, html[data-theme="light"] .ws-card, html[data-theme="light"] .card { background:#ffffff; }
+  }
 </style>
 
 </head>
  <body>
+ <div class="appbar">
+   <div class="brand"><div class="logo">IT</div><span>NOC Console</span></div>
+   <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
+     <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+     <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+   </button>
+   <button onclick="openPalette()" title="Command palette">
+     <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M15 9l-3 6M9 9h.01M15 15h.01"/></svg>
+     Search <span class="kbd">Ctrl K</span>
+   </button>
+   <button class="pill" onclick="toggleDrawer()" title="Active diagnostic jobs">
+     <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6M15 16h6"/></svg>
+     Active Jobs <span class="n" id="jobs-pill-count">0</span>
+   </button>
+   <span class="spacer"></span>
+   <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
+ </div>
+ <div id="jobs-drawer" class="drawer">
+   <div class="dh"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6"/></svg>Active Jobs
+      <span class="spacer"></span><button class="jbtn" onclick="toggleDrawer()">Close</button></div>
+   <div id="jobs-list" style="overflow:auto"></div>
+ </div>
+ <div class="overlay" id="palette-overlay" style="display:none" onclick="if(event.target===this)closePalette()">
+   <div class="palette" onclick="event.stopPropagation()">
+     <input id="palette-input" placeholder="Jump to playbook, job, or page…" autocomplete="off">
+     <div class="pr" id="palette-results"></div>
+   </div>
+ </div>
  <div class="container">
    <div class="cmd-header">
      <div class="cmd-brand">
@@ -2168,7 +2295,6 @@ const htmlUI = `<!DOCTYPE html>
          <div class="cmd-sub">CompTIA Tech+ · Guided Diagnostic Console · v3.0 Command Center</div>
        </div>
      </div>
-     <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
    </div>
    <div class="kpi-ribbon" id="kpi-ribbon">
      <div class="kpi-card acc"><span class="k">System</span><span class="v">—</span></div>
@@ -4771,6 +4897,344 @@ function bookPlaybook(t) {
 }
 
 showTab('triage');
+</script>
+<script>
+/* ================= 2026 App Shell: theme, router, Active Jobs, palette ================= */
+(function(){
+  /* --- theme --- */
+  const themeBtn = document.getElementById('btn-theme');
+  const sun = document.getElementById('theme-icon-sun');
+  const moon = document.getElementById('theme-icon-moon');
+  function applyTheme(t){
+    document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark');
+    try { localStorage.setItem('noc-theme', t); } catch(e){}
+    if (themeBtn){ themeBtn.title = t === 'light' ? 'Switch to Midnight NOC' : 'Switch to Daylight'; }
+    if (sun && moon){ sun.style.display = t === 'light' ? '' : 'none'; moon.style.display = t === 'light' ? 'none' : ''; }
+  }
+  let theme = 'dark';
+  try { theme = localStorage.getItem('noc-theme') || 'dark'; } catch(e){}
+  applyTheme(theme);
+  window.toggleTheme = function(){ theme = theme === 'light' ? 'dark' : 'light'; applyTheme(theme); };
+
+  /* --- generic overlay helpers --- */
+  function clearOverlays(){ closePalette(); closeDrawer(); }
+
+  /* --- command palette --- */
+  const palOverlay = document.getElementById('palette-overlay');
+  const palInput = document.getElementById('palette-input');
+  const palRes = document.getElementById('palette-results');
+  let palIndex = 0; let palItems = [];
+  function palRow(kind, label, sub, action){
+    return { kind:kind, label:label, sub:sub||'', action:action };
+  }
+  window.openPalette = function(num){
+    clearOverlays();
+    palOverlay.style.display = 'flex'; palInput.value=''; palIndex=0;
+    buildPaletteItems(); renderPalette();
+    setTimeout(()=>{ palInput.focus(); }, 20);
+  };
+  window.closePalette = function(){ palOverlay.style.display='none'; };
+  function buildPaletteItems(){
+    palItems = [];
+    // pages
+    [['triage','Triage Console','Home view'],['probe','Live Probe','Network diagnostics tab'],
+     ['analytics','Analytics','Ticket analytics dashboard'],['tickets','Ticket History','Saved tickets journal'],
+     ['reference','IT Quick Reference','Ports/CLI reference']].forEach(p => {
+      palItems.push(palRow('page', p[1], p[2], function(){ navigate([p[0]]); }));
+    });
+    // jobs
+    activeJobs.forEach(j => palItems.push(palRow('job', j.symptom, 'Job ' + j.jobId + ' · ' + j.treeId, function(){ resumeJob(j.jobId); })));
+    // playbooks
+    if (typeof databank !== 'undefined') {
+      databank.slice(0, 40).forEach(t => palItems.push(palRow('tree', t.symptom, t.id + ' · ' + (t.category||''), function(){ startTree(t.id); })));
+    }
+  }
+  function renderPalette(){
+    const q = (palInput.value||'').toLowerCase().trim();
+    let items = palItems.filter(it => !q || (it.label+' '+it.sub).toLowerCase().indexOf(q) >= 0);
+    if (palIndex >= items.length) palIndex = 0;
+    if (items.length===0){ palRes.innerHTML = '<div class="pi muted">No matches.</div>'; return; }
+    palRes.innerHTML = items.slice(0,50).map((it,i)=>{
+      const ic = it.kind==='page' ? '<path d="M3 12l9-8 9 8"/><path d="M5 10v10h14V10"/>'
+        : it.kind==='job' ? '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6"/>'
+        : '<path d="M4 19V4l5 3 5-3v15"/><circle cx="4" cy="19" r="1"/><circle cx="14" cy="4" r="1"/>';
+      return '<div class="pi'+(i===palIndex?' sel':'')+'" onclick="palPick('+i+')">' +
+             '<svg class="icon" viewBox="0 0 24 24">'+ic+'</svg><span>'+esc(it.label)+'</span>' +
+             '<span class="hint">'+esc(it.sub)+'</span></div>';
+    }).join('');
+  }
+  window.palPick = function(i){
+    const q = (palInput.value||'').toLowerCase().trim();
+    const items = palItems.filter(it => !q || (it.label+' '+it.sub).toLowerCase().indexOf(q) >= 0);
+    if (items[i]){ clearOverlays(); items[i].action(); }
+  };
+  if (palInput) palInput.addEventListener('input', renderPalette);
+  if (palInput) palInput.addEventListener('keydown', function(e){
+    const q=(palInput.value||'').toLowerCase().trim(); const items = palItems.filter(it => !q||(it.label+' '+it.sub).toLowerCase().indexOf(q)>=0);
+    if (e.key==='ArrowDown'){ e.preventDefault(); palIndex=(palIndex+1)%Math.max(1,items.length); renderPalette(); }
+    else if (e.key==='ArrowUp'){ e.preventDefault(); palIndex=(palIndex-1+items.length)%Math.max(1,items.length); renderPalette(); }
+    else if (e.key==='Enter'){ palPick(palIndex); }
+    else if (e.key==='Escape'){ closePalette(); }
+  });
+
+  /* --- active jobs drawer --- */
+  const drawer = document.getElementById('jobs-drawer');
+  const jobsList = document.getElementById('jobs-list');
+  const jobsPill = document.getElementById('jobs-pill-count');
+  try { jobsKey = localStorage.getItem('noc-jobs') || '[]'; } catch(e){ jobsKey = '[]'; }
+  var activeJobs = JSON.parse(jobsKey || '[]');
+
+  function saveJobs(){ try { localStorage.setItem('noc-jobs', JSON.stringify(activeJobs)); } catch(e){} if (jobsPill) jobsPill.textContent = activeJobs.length; }
+  window.toggleDrawer = function(){
+    if (!drawer) return;
+    drawer.classList.toggle('open');
+    if (drawer.classList.contains('open')) _renderJobsList();
+  };
+  function closeDrawer(){ if (drawer) drawer.classList.remove('open'); }
+  saveJobs();
+
+  function _renderJobsList(){
+    if (!jobsList) return;
+    if (!activeJobs.length){ jobsList.innerHTML = '<div class="pi muted">No active jobs. Start a playbook from Triage to begin.</div>'; return; }
+    jobsList.innerHTML = activeJobs.map(j => {
+      const st = j.stepNum || 1;
+      let mint = 1;
+      try { if (j.startedAt) mint = Math.max(1, Math.round((Date.now() - new Date(j.startedAt).getTime())/60000)); } catch(e){}
+      return '<div class="job"><div class="t">'+esc(j.symptom)+'</div>'+
+        '<div class="m">'+esc(j.treeId)+' · '+esc(j.operator||'anon')+' · step '+st+' · '+mint+'m ago</div>'+
+        '<div class="btns">'+
+        '<button class="jbtn" onclick="resumeJob(\''+esc(j.jobId)+'\')">Resume</button>'+
+        '<button class="jbtn" onclick="finalizeJob(\''+esc(j.jobId)+'\',\''+esc(j.treeId)+'\')">Complete &amp; Log</button>'+
+        '<button class="jbtn" onclick="discardJob(\''+esc(j.jobId)+'\')">Discard</button>'+
+        '</div></div>';
+    }).join('');
+  }
+
+  /* replace the legacy prompt()-based helper with a modal-free inline approach */
+  function modalAsk(title, def, cb){
+    const v = prompt(title, def);
+    cb(v == null ? '' : v);
+  }
+
+  /* --- Active Job lifecycle --- */
+  function nowIso(){ return new Date().toISOString(); }
+  window.resumeJob = function(id){
+    const j = activeJobs.find(x => x.jobId === id);
+    if (!j) return;
+    closeDrawer();
+    navigate(['workspace', j.treeId]);
+  };
+  window.discardJob = function(id){
+    activeJobs = activeJobs.filter(x => x.jobId !== id);
+    saveJobs(); _renderJobsList();
+    if (toast) toast('Job discarded.');
+  };
+  window.finalizeJob = function(id, treeId){
+    const j = activeJobs.find(x => x.jobId === id);
+    if (!j) return;
+    // mark done by tagging localStorage "done" list
+    try {
+      const done = JSON.parse(localStorage.getItem('noc-jobs-done') || '[]');
+      if (done.indexOf(id) < 0) done.push(id);
+      localStorage.setItem('noc-jobs-done', JSON.stringify(done));
+    } catch(e){}
+    activeJobs = activeJobs.filter(x => x.jobId !== id);
+    saveJobs(); _renderJobsList();
+    if (typeof submitTicket === 'function') submitTicket(JSON.stringify({ tree_id: treeId, symptom:j.symptom, operator:j.operator||'', notes:j.notes||'', audit_trail:j.auditLog||[] }));
+  };
+
+  /* patch the session engine to record active jobs */
+  function jobIdFor(){ return 'JOB-' + String(Date.now()).slice(-6); }
+  function aliveJobFor(treeId){
+    // a job stays alive while a tree session is open
+    return activeJobs.find(j => j.treeId === treeId && !closedJobIds[treeId]);
+  }
+  let closedJobIds = {};
+  const _origStartTree = window.startTree;
+  window.startTree = function(id){
+    currentTree = databank.find(t => t.id === id);
+    if (!currentTree) return;
+    // park prior open session; start a fresh active job
+    activeJobs = activeJobs.filter(j => j.treeId !== id);
+    const job = { jobId: jobIdFor(), treeId: id, symptom: currentTree.symptom, operator: operatorName||'',
+      startedAt: nowIso(), stepNum: 1, auditLog: [] };
+    activeJobs.unshift(job);
+    saveJobs(); if (jobsPill) jobsPill.textContent = activeJobs.length;
+    if (_origStartTree) _origStartTree(id);
+  };
+
+  /* park / switch: stash state into the job record periodically */
+  let parkGuard = false;
+  window.parkCurrent = function(id){
+    if (parkGuard) return false; parkGuard = true;
+    const tree = currentTree;
+    if (tree){
+      const j = activeJobs.find(x => x.treeId === tree.id);
+      if (j){
+        j.operator = operatorName||j.operator;
+        j.stepNum = stepToNum(currentNodeKey ? ((currentTree.nodes[currentNodeKey]||{}).step||'') : '');
+        j.notes = typeof currentNotes === 'function' ? currentNotes() : '';
+        j.auditLog = (auditLog||[]).slice();
+        j.currentNode = currentNodeKey;
+        if (j.currentNode) j.savedNode = j.currentNode;
+      }
+    }
+    activeJobs = activeJobs.filter(x => x.treeId !== (tree?tree.id:null)); // park removes from memory active
+    saveJobs();
+    if (typeof _renderJobsList==='function') _renderJobsList();
+    if (typeof renderHome==='function') renderHome('');
+    parkGuard = false;
+    return true;
+  };
+  window.parkToDrawer = function(){ window.parkCurrent(); closeDrawer(); toggleDrawer(); };
+
+  /* wrap submitTicket so a finished run drops its active job */
+  const _origSubmit = window.submitTicket;
+  window.submitTicket = function(payload){
+    try {
+      const p = JSON.parse(payload) || {};
+      if (currentTree){
+        const id = p.tree_id || currentTree.id;
+        closedJobIds[id] = true;
+        activeJobs = activeJobs.filter(x => x.treeId !== id);
+        saveJobs(); if (jobsPill) jobsPill.textContent = activeJobs.length;
+      }
+    } catch(e){}
+    if (_origSubmit) return _origSubmit(payload);
+  };
+
+  /* keep job step number fresh as the operator advances */
+  const _origGoToNode = window.goToNode;
+  window.goToNode = function(key, fromBack){
+    const r = _origGoToNode ? _origGoToNode(key, fromBack) :
+      (function(){ if (currentTree && currentTree.nodes[key]){ return undefined; } })();
+    if (currentTree){
+      const j = activeJobs.find(x => x.treeId === currentTree.id);
+      if (j){
+        const node = currentTree.nodes[key];
+        j.currentNode = key;
+        if (node){ j.stepNum = stepToNum(node.step); j.auditLog = (auditLog||[]).slice(); if(!j.auditLog.length && auditLog.length) j.auditLog=auditLog.slice(); }
+        saveJobs();
+      }
+    }
+    return r;
+  };
+
+/* --- hash router with back/forward support --- */
+  const ROUTE_TAB = { triage:'triage', probe:'probe', analytics:'analytics', tickets:'history', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log' };
+  let _navFromRouter = false;
+  window.navigate = function(parts){
+    const seg = parts && parts.length ? parts : ['triage'];
+    const first = seg[0];
+    let hash;
+    if (first === 'workspace'){
+      hash = seg[1] ? '#/workspace/' + encodeURIComponent(seg[1]) : '#/triage';
+    } else if (ROUTE_TAB[first]){
+      hash = '#/' + first;
+    } else {
+      hash = '#/triage';
+    }
+    if (location.hash === hash){
+      // same route: hashchange will not fire, dispatch directly
+      _dispatchRoute(seg);
+    } else {
+      _navFromRouter = true;
+      location.hash = hash;
+      // the hashchange listener performs the actual dispatch
+    }
+  };
+  function _dispatchRoute(parts){
+    const first = parts[0];
+    if (first === 'workspace'){
+      const id = decodeURIComponent(parts[1] || '');
+      const j = activeJobs.find(x => x.treeId === id);
+      if (j) startSelectedJob(id);
+      else if (typeof startTree==='function') startTree(id);
+      else if (typeof showTab==='function') showTab('triage');
+      return;
+    }
+    const tab = ROUTE_TAB[first] || 'triage';
+    if (typeof showTab==='function') showTab(tab);
+    if (_syncTabs) _syncTabs(tab);
+  }
+  function startSelectedJob(id){
+    // resumes an existing active job by restoring its saved session state
+    const j = activeJobs.find(x => x.treeId === id);
+    if (!j){ if (typeof startTree==='function') startTree(id); return; }
+    // ensure the tree for this session is loaded without wiping existing state
+    if (!currentTree || currentTree.id !== id){
+      const t = (typeof databank !== 'undefined' && databank) ? databank.find(x => x.id === id) : null;
+      if (!t){ if (typeof startTree==='function') startTree(id); return; }
+      currentTree = t;
+      currentNodeKey = null;
+      navStack = [];
+      visitedEscalation = false;
+    }
+    // restore operator / audit log / commands from the snapshot
+    if (j.operator) operatorName = j.operator;
+    auditLog = (j.auditLog && j.auditLog.length) ? j.auditLog.slice()
+      : ['[' + new Date().toLocaleString() + '] Session resumed: ' + currentTree.symptom];
+    collectedCommands = collectedCommands || [];
+    const key = j.currentNode || j.savedNode;
+    if (key && currentTree.nodes && currentTree.nodes[key]){
+      currentNodeKey = key;
+      if (typeof goToNode==='function') goToNode(key, true);
+      else if (typeof wsShellRerender==='function') wsShellRerender();
+    } else if (typeof beginNodes==='function'){
+      beginNodes();
+    }
+  }
+  function wsShellRerender(){} 
+  window.syncRoute = function(tab){
+    const map = { triage:'triage', probe:'probe', analytics:'analytics', history:'tickets', editor:'editor', quickref:'reference' };
+    const h = map[tab];
+    if (h && location.hash !== '#/'+h){ try{ history.replaceState(null, '', '#/'+h); }catch(e){} }
+  };
+  let _syncTabs = null;
+  const _origShowTab = window.showTab;
+  window.showTab = function(tab){
+    _syncTabs = tab;
+    if (_origShowTab) _origShowTab(tab);
+    if (tab === 'triage' || tab === 'probe' || tab === 'analytics' || tab === 'history' || tab === 'editor' || tab === 'quickref'){
+      if (location.hash !== ROUTE_HASH[tab]) { try{ history.replaceState(null, '', ROUTE_HASH[tab]); }catch(e){} }
+    }
+    _syncTabs = null;
+  };
+  const ROUTE_HASH = { triage:'#/triage', probe:'#/probe', analytics:'#/analytics', history:'#/tickets', editor:'#/editor', quickref:'#/reference' };
+  window.addEventListener('hashchange', function(){
+    _navFromRouter = false;
+    const h = (location.hash || '').replace(/^#\/?/, '');
+    const parts = h.split('/').filter(Boolean);
+    _dispatchRoute(parts && parts.length ? parts : ['triage']);
+  });
+
+  /* --- keyboard shortcuts --- */
+  window.addEventListener('keydown', function(e){
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+    if (e.key === 'k' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); openPalette(); return; }
+    if (e.key === 'Escape'){ if (palOverlay && palOverlay.style.display === 'flex') closePalette(); if (drawer && drawer.classList.contains('open')) closeDrawer(); return; }
+    if (typing) return;
+    if (e.key === 'y' || e.key === 'Y'){
+      if (typeof currentTree !== 'undefined' && currentTree && currentNodeKey && document.querySelector('.btn-yes')) {
+        document.querySelector('.btn-yes').click();
+      }
+    } else if (e.key === 'n' || e.key === 'N'){
+      if (typeof currentTree !== 'undefined' && currentTree && currentNodeKey && document.querySelector('.btn-no')) {
+        document.querySelector('.btn-no').click();
+      }
+    } else if (e.key >= '1' && e.key <= '4'){
+      const btns = document.querySelectorAll('.choice-btn');
+      const i = parseInt(e.key,10) - 1;
+      if (btns[i]) btns[i].click();
+    } else if (e.key === 'u' || e.key === 'U'){
+      if (typeof stepBack === 'function') stepBack();
+    }
+  });
+
+  /* refresh the jobs pill after initial render */
+  if (typeof window.DOMContentLoaded_Jobs != 'undefined' || !document.querySelector || document.readyState === 'complete') saveJobs();
+})();
 </script>
 </body>
 </html>`
