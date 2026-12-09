@@ -1902,8 +1902,14 @@ const htmlUI = `<!DOCTYPE html>
   .sev-btn { text-align:left; background:#0f172a; border:1px solid #24344d; color:#cbd5e1; border-radius:6px; padding:6px 10px; cursor:pointer; font-size:0.85rem; width:100%; margin:0; font-weight:600; }
   .sev-btn.active { border-color:#38bdf8; background:#16213a; }
   .center-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:14px; }
-  .tree-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem 1.1rem; cursor:pointer; transition:0.15s; display:flex; flex-direction:column; gap:0.4rem; }
-  .tree-card:hover { border-color:#0ea5e9; transform:translateY(-2px); background:#16213a; }
+  .tree-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem 1.1rem; cursor:pointer; transition:0.15s; display:flex; flex-direction:column; gap:0.4rem; position:relative; overflow:hidden; }
+  .tree-card::after { content:''; position:absolute; inset:0; border-radius:12px; pointer-events:none; opacity:0; transition:opacity .25s ease;
+    box-shadow:0 0 0 1px rgba(56,189,248,.55), 0 8px 30px rgba(14,165,233,.35), inset 0 0 22px rgba(56,189,248,.12); }
+  .tree-card:hover { border-color:#38bdf8; transform:translateY(-3px); background:linear-gradient(160deg,#16213a,#131c33); }
+  .tree-card:hover::after { opacity:1; }
+  .tree-card:focus-visible { outline:2px solid #38bdf8; outline-offset:2px; }
+  html[data-theme="light"] .tree-card::after { box-shadow:0 0 0 1px rgba(2,132,199,.4), 0 8px 26px rgba(2,132,199,.22), inset 0 0 18px rgba(2,132,199,.08); }
+  html[data-theme="light"] .tree-card:hover { background:linear-gradient(160deg,#ffffff,#f0f6ff); }
   .tree-card h3 { margin:0.1rem 0 0; font-size:1.02rem; line-height:1.3; }
   .tree-card .sym { color:#e2e8f0; }
   .tree-card .cats { display:flex; gap:6px; flex-wrap:wrap; margin-top:auto; }
@@ -1933,6 +1939,26 @@ const htmlUI = `<!DOCTYPE html>
   .ws-card h2 { margin:0.3rem 0 0.6rem; font-size:1.15rem; }
   .ws-card h3 { margin:1rem 0 0.4rem; font-size:0.95rem; color:#38bdf8; }
   .cmd-block { background:#0c1220; border:1px solid #1f2c47; border-left:4px solid #10b981; border-radius:6px; padding:10px 12px; margin:0.4rem 0; font-family:monospace; display:flex; align-items:center; justify-content:space-between; gap:10px; word-break:break-all; }
+  /* --- Terminal-window style command blocks (v9.0) --- */
+  .cmd-window { margin:0.5rem 0; border:1px solid #24344d; border-radius:9px; overflow:hidden; background:#0b1220; box-shadow:0 6px 24px rgba(0,0,0,.35); }
+  .cmd-titlebar { display:flex; align-items:center; gap:10px; padding:6px 10px; background:#111a2e; border-bottom:1px solid #1f2c47; }
+  .cmd-dots { display:inline-flex; gap:5px; }
+  .cmd-dots i { width:10px; height:10px; border-radius:50%; }
+  .cmd-dots i:nth-child(1){ background:#ef4444; }
+  .cmd-dots i:nth-child(2){ background:#f59e0b; }
+  .cmd-dots i:nth-child(3){ background:#10b981; }
+  .cmd-title { color:#94a3b8; font-size:0.66rem; font-weight:700; letter-spacing:.09em; text-transform:uppercase; }
+  .cmd-titlebar .copy-btn { margin-left:auto; }
+  .cmd-body { display:flex; align-items:center; gap:9px; padding:9px 11px; font-family:monospace; font-size:0.83rem; color:#a5f3fc; word-break:break-all; }
+  .cmd-body .cmd-logo { color:#38bdf8; flex:none; }
+  .copy-btn { background:#0ea5e9; color:#fff; border:1px solid #0ea5e9; border-radius:5px; padding:4px 10px; font-size:0.72rem; font-weight:700; cursor:pointer; transition:transform .12s ease, background .15s ease; }
+  .copy-btn:hover { background:#0284c7; }
+  .copy-btn.copied { background:#10b981; border-color:#10b981; color:#fff; animation:copyPop .35s ease; }
+  @keyframes copyPop { 0%{ transform:scale(1); } 40%{ transform:scale(1.18); } 100%{ transform:scale(1); } }
+  html[data-theme="light"] .cmd-window { background:#ffffff; border-color:#cbd5e1; box-shadow:0 6px 24px rgba(15,23,42,.12); }
+  html[data-theme="light"] .cmd-titlebar { background:#f8fafc; border-bottom-color:#e2e8f0; }
+  html[data-theme="light"] .cmd-title { color:#64748b; }
+  html[data-theme="light"] .cmd-body { color:#075985; }
   .exp-box { background:#0b1f1a; border:1px solid #1f5042; border-left:4px solid #10b981; border-radius:6px; padding:0.7rem 0.9rem; margin:0.5rem 0; color:#a7f3d0; font-size:0.85rem; }
   .exp-box b { color:#6ee7b7; }
   .side-card { background:#111a2e; border:1px solid #24344d; border-radius:12px; padding:1rem; margin-bottom:1rem; }
@@ -1940,6 +1966,28 @@ const htmlUI = `<!DOCTYPE html>
   .side-card .audit { background:#0c1220; border:1px solid #1f2c47; border-radius:8px; padding:0.7rem; max-height:220px; overflow:auto; font-family:monospace; font-size:0.75rem; color:#a5b4fc; white-space:pre-wrap; margin-bottom:0.7rem; }
   .side-card textarea.notes { width:100%; min-height:110px; background:#0c1220; color:#e2e8f0; border:1px solid #1f2c47; border-radius:8px; padding:0.7rem; font-family:monospace; font-size:0.8rem; box-sizing:border-box; margin:0 0 0.55rem; resize:vertical; }
   .side-card .live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#10b981; margin-right:6px; }
+  /* --- Decision path breadcrumb / mini-flow bar --- */
+  .dpath-wrap { margin:0 0 0.9rem; }
+  .dpath-bar { display:flex; align-items:center; gap:10px; background:rgba(17,26,46,.72); border:1px solid #24344d;
+    border-radius:10px; padding:8px 10px; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }
+  .dpath-label { color:#38bdf8; width:20px; height:20px; flex:none; }
+  .dpath-flow { display:flex; align-items:center; gap:4px; flex-wrap:wrap; min-width:0; }
+  .dpath-chip { display:inline-flex; align-items:center; gap:4px; max-width:150px; background:#0c1220; color:#94a3b8;
+    border:1px solid #1f2c47; border-radius:6px; padding:3px 7px; font-size:0.72rem; white-space:nowrap; }
+  .dpath-chip b { width:16px; height:16px; border-radius:50%; background:#1e293b; color:#38bdf8; display:inline-flex;
+    align-items:center; justify-content:center; font-size:0.66rem; flex:none; }
+  .dpath-chip span { overflow:hidden; text-overflow:ellipsis; }
+  .dpath-chip .icon { width:12px; height:12px; color:#334155; }
+  .dpath-chip.cur { border-color:#38bdf8; background:rgba(56,189,248,.14); color:#e0f2fe; box-shadow:0 0 0 1px rgba(56,189,248,.4); }
+  .dpath-chip.cur b { background:#38bdf8; color:#0b1020; }
+  .dpath-chip.done { border-color:#10b981; color:#a7f3d0; background:rgba(16,185,129,.1); }
+  .dpath-chip.done b { background:#10b981; color:#0b1020; }
+  .dpath-chip.end { border-style:dashed; color:#fbbf24; border-color:#b45309; background:rgba(245,158,11,.08); }
+  .dpath-chip.end .icon { color:#fbbf24; width:13px; height:13px; }
+  html[data-theme="light"] .dpath-bar { background:rgba(255,255,255,.85); border-color:#cbd5e1; }
+  html[data-theme="light"] .dpath-chip { background:#f1f5f9; border-color:#cbd5e1; color:#334155; }
+  html[data-theme="light"] .dpath-chip.cur { background:rgba(14,165,233,.12); border-color:#0284c7; color:#075985; }
+  html[data-theme="light"] .dpath-chip .icon { color:#cbd5e1; }
   /* --- Responsive collapse --- */
   @media (max-width: 1250px) { .dash-grid { grid-template-columns:220px 1fr; } .right-rail { display:none; } }
   @media (max-width: 900px) {
@@ -2158,22 +2206,46 @@ const htmlUI = `<!DOCTYPE html>
 
   /* ================= 2026 Modernization: Midnight NOC + Daylight themes ================= */
   :root {
-    --noc-bg:#060913; --noc-bg2:#0a0f1e; --noc-panel:#111a2e; --noc-panel2:#1e293b;
+    --noc-bg:#050811; --noc-bg2:#090d1a; --noc-panel:rgba(18,25,44,.72); --noc-panel-solid:#111a2e; --noc-panel2:#1e293b;
     --noc-border:#24344d; --noc-text:#e2e8f0; --noc-muted:#94a3b8;
     --noc-cyan:#38bdf8; --noc-indigo:#818cf8; --noc-emerald:#10b981; --noc-amber:#f59e0b; --noc-red:#ef4444;
+    --glass:rgba(18,25,44,.72); --glass-blur:14px;
     --app-h:58px; --rail-w:230px;
+    --glow-cyan:rgba(56,189,248,.45);
   }
   html[data-theme="light"] {
-    --noc-bg:#f1f5f9; --noc-bg2:#e8eef7; --noc-panel:#ffffff; --noc-panel2:#f8fafc;
+    --noc-bg:#f1f5f9; --noc-bg2:#e8eef7; --noc-panel:#ffffff; --noc-panel-solid:#ffffff; --noc-panel2:#f8fafc;
     --noc-border:#cbd5e1; --noc-text:#0f172a; --noc-muted:#475569;
+    --glass:rgba(255,255,255,.82); --glass-blur:14px;
+    --glow-cyan:rgba(2,132,199,.3);
     --noc-cyan:#0284c7; --noc-indigo:#4f46e5; --noc-emerald:#059669; --noc-amber:#d97706; --noc-red:#dc2626;
   }
   body { background:var(--noc-bg); color:var(--noc-text); transition:background .25s ease,color .25s ease; }
+  body::before { content:''; position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:
+      radial-gradient(900px 420px at 12% -8%, rgba(56,189,248,.10), transparent 60%),
+      radial-gradient(800px 460px at 88% 0%, rgba(129,140,248,.08), transparent 60%); }
+  html[data-theme="light"] body::before {
+    background:
+      radial-gradient(900px 420px at 12% -8%, rgba(2,132,199,.06), transparent 60%),
+      radial-gradient(800px 460px at 88% 0%, rgba(79,70,229,.05), transparent 60%); }
+
+  /* --- v9.0 glass panels (Midnight NOC) --- */
+  .kpi-card, .ws-card, .side-card, .card, .tree-card,
+  .center-grid, .quick-nav button, .right-rail, .imp-preview, .field-card, .book-page {
+    background:var(--noc-panel);
+    -webkit-backdrop-filter:blur(var(--glass-blur)); backdrop-filter:blur(var(--glass-blur));
+    box-shadow:0 10px 34px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.03); }
+  .tree-card { overflow:hidden; }
+  .tree-card::before { content:''; position:absolute; inset:0; border-radius:12px; pointer-events:none;
+    background:linear-gradient(140deg, rgba(56,189,248,.16), transparent 45%); opacity:0; transition:opacity .25s ease; }
+  .tree-card:hover::before { opacity:1; }
 
   /* --- Persistent top app bar --- */
   .appbar { position:sticky; top:0; z-index:120; display:flex; align-items:center; gap:10px;
-    height:var(--app-h); padding:0 16px; background:rgba(10,15,30,.72); backdrop-filter:blur(12px);
-    -webkit-backdrop-filter:blur(12px); border-bottom:1px solid var(--noc-border); }
+    height:var(--app-h); padding:0 16px; background:var(--glass); backdrop-filter:blur(var(--glass-blur));
+    -webkit-backdrop-filter:blur(var(--glass-blur)); border-bottom:1px solid var(--noc-border);
+    box-shadow:0 1px 0 rgba(56,189,248,.14), 0 8px 30px rgba(0,0,0,.22); }
   html[data-theme="light"] .appbar { background:rgba(255,255,255,.72); }
   .appbar .brand { display:flex; align-items:center; gap:10px; font-weight:800; }
   .appbar .brand .logo { width:32px; height:32px; border-radius:8px; display:flex; align-items:center; justify-content:center;
@@ -2189,6 +2261,8 @@ const htmlUI = `<!DOCTYPE html>
   .appbar .ico-btn { padding:8px; border-radius:8px; }
   .kbd { font-family:monospace; background:var(--noc-panel2); border:1px solid var(--noc-border); border-radius:4px;
     padding:1px 5px; font-size:.78rem; color:var(--noc-muted); }
+  .ver-pill { font-size:.66rem; font-weight:800; letter-spacing:.08em; color:#0b1020; background:linear-gradient(135deg,#34d399,#0ea5e9);
+    border-radius:20px; padding:2px 9px; text-transform:uppercase; }
 
   /* --- Inline SVG icon base --- */
   .icon { width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none; }
@@ -2246,6 +2320,10 @@ const htmlUI = `<!DOCTYPE html>
   html[data-theme="light"] .step-label, html[data-theme="light"] .cmd-title { color:#0f172a; }
   html[data-theme="light"] .cmd-title span { color:#0284c7; }
   html[data-theme="light"] .cmd-logo { color:#fff; }
+  /* keep terminal-window copy buttons colored in light theme */
+  html[data-theme="light"] .cmd-window .copy-btn { background:#0ea5e9; border-color:#0ea5e9; color:#fff; }
+  html[data-theme="light"] .cmd-window .copy-btn:hover { background:#0284c7; border-color:#0284c7; }
+  html[data-theme="light"] .cmd-window .copy-btn.copied { background:#10b981; border-color:#10b981; color:#fff; }
 
   /* --- Toast refinement for new shell --- */
   body .toast { opacity:1; transition:opacity .2s ease, transform .2s ease; }
@@ -2254,12 +2332,24 @@ const htmlUI = `<!DOCTYPE html>
   @media (max-width:760px){
     html[data-theme="light"] .kpi-card, html[data-theme="light"] .ws-card, html[data-theme="light"] .card { background:#ffffff; }
   }
+
+  /* --- Inline input modal (replaces window.prompt; no native dialogs) --- */
+  .imodal { position:fixed; inset:0; background:rgba(3,6,14,.55); z-index:220; display:flex; align-items:center; justify-content:center; padding:20px; }
+  .imodal-box { width:min(460px,92vw); background:var(--noc-panel); border:1px solid var(--noc-border); border-radius:14px;
+    box-shadow:0 24px 70px rgba(0,0,0,.5); padding:18px; }
+  .imodal-box h4 { margin:0 0 6px; color:var(--noc-text); font-size:1rem; }
+  .imodal-box p { margin:0 0 14px; color:var(--noc-muted); font-size:.85rem; }
+  .imodal-box input[type="text"], .imodal-box input[type="password"] { width:100%; box-sizing:border-box; margin:0; background:var(--noc-panel2); color:var(--noc-text); border:1px solid var(--noc-border); }
+  .imodal-box input[type="text"]:focus { border-color:var(--noc-cyan); outline:none; }
+  .imodal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+  .imodal-actions .btn-small { margin:0; }
+  .imodal-box .err { color:#f87171; font-size:.82rem; margin-top:8px; min-height:1em; }
 </style>
 
 </head>
  <body>
  <div class="appbar">
-   <div class="brand"><div class="logo">IT</div><span>NOC Console</span></div>
+   <div class="brand"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v9.0</span></div>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
@@ -2407,13 +2497,18 @@ function setOperator(v) {
   toast('Operator set to ' + (v || 'anonymous') + '.');
 }
 function promptOperator() {
-  const v = prompt('Enter your operator/tech name:', operatorName);
-  if (v === null) return;
-  setOperator(v.trim());
-  populateOperatorSelect();
-  // keep any open triage operator field in sync
-  const opinput = document.getElementById('opname');
-  if (opinput) opinput.value = operatorName;
+  inputModal('Set operator / tech name',
+    'Name attributed to this diagnostic session and any tickets created.',
+    operatorName, (v) => {
+      if (v == null) return;
+      const name = v.trim();
+      if (!name) { toast('Operator name cannot be empty.', true); return; }
+      setOperator(name);
+      populateOperatorSelect();
+      // keep any open triage operator field in sync
+      const opinput = document.getElementById('opname');
+      if (opinput) opinput.value = operatorName;
+    });
 }
 function populateOperatorSelect() {
   const sel = document.getElementById('op-select');
@@ -2469,6 +2564,48 @@ function toast(msg, isErr) {
   el._t = setTimeout(() => el.classList.add('hidden'), 3500);
 }
 
+// Non-native inline input dialog replacing window.prompt(). Renders an
+// overlay, returns the value (or null on Cancel) via callback.
+function inputModal(title, hint, initial, cb) {
+  const existing = document.querySelector('.imodal');
+  if (existing) existing.remove();
+  const box = document.createElement('div');
+  box.className = 'imodal';
+  box.innerHTML =
+    '<div class="imodal-box">' +
+    '<h4>' + esc(title) + '</h4>' +
+    (hint ? '<p>' + esc(hint) + '</p>' : '') +
+    '<input type="text">' +
+    '<div class="err"></div>' +
+    '<div class="imodal-actions">' +
+    '<button class="btn-small btn-reset" data-a="cancel">Cancel</button>' +
+    '<button class="btn-small btn-next" data-a="ok">OK</button>' +
+    '</div></div>';
+  const input = box.querySelector('input');
+  const errEl = box.querySelector('.err');
+  input.value = initial || '';
+  const finish = (val) => {
+    box.remove();
+    if (typeof cb === 'function') cb(val);
+  };
+  box.addEventListener('click', (e) => {
+    if (e.target === box) finish(null);
+    const btn = e.target.closest('button[data-a]');
+    if (!btn) return;
+    if (btn.getAttribute('data-a') === 'cancel') finish(null);
+    else finish(input.value);
+  });
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(input.value);
+    else if (e.key === 'Escape') finish(null);
+  });
+  document.body.appendChild(box);
+  input.focus();
+  input.select();
+  return box;
+}
+
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
@@ -2490,20 +2627,39 @@ function supportLevelBadge(level) {
 
 const SUPPORT_LEVELS = ['L1-Helpdesk', 'L2-SysAdmin', 'L3-Architect'];
 
-function copyCmd(cmd) {
+function copyCmd(cmd, btn) {
+  const done = () => {
+    toast('Command copied.');
+    if (btn) {
+      btn.classList.add('copied');
+      btn.dataset.label = 'Copied!';
+      clearTimeout(btn._ct);
+      btn._ct = setTimeout(() => { btn.classList.remove('copied'); btn.dataset.label = 'Copy'; }, 1600);
+    }
+  };
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(cmd).then(() => toast('Command copied.')).catch(() => fallbackCopy(cmd));
-  } else fallbackCopy(cmd);
+    navigator.clipboard.writeText(cmd).then(done).catch(() => fallbackCopy(cmd, done));
+  } else fallbackCopy(cmd, done);
 }
-function fallbackCopy(cmd) {
+function fallbackCopy(cmd, done) {
   const ta = document.createElement('textarea');
   ta.value = cmd; document.body.appendChild(ta); ta.select();
-  try { document.execCommand('copy'); toast('Command copied.'); } catch(e) { toast('Copy failed', true); }
+  try { document.execCommand('copy'); if (done) done(); else toast('Command copied.'); } catch(e) { toast('Copy failed', true); }
   document.body.removeChild(ta);
 }
 function renderCommands(cmds) {
   if (!cmds || !cmds.length) return '';
-  return cmds.map(c => '<div class="cmd-block"><span>' + esc(c) + '</span><button class="copy-btn" onclick="copyCmd(\'' + esc(c).replace(/'/g,"\\'") + '\')">Copy</button></div>').join('');
+  return cmds.map(c => {
+    const safe = esc(c).replace(/'/g, "\\'");
+    const shell = c.indexOf('cmd') === 0 || c.indexOf('powershell') === 0 ? 'PS' : '$';
+    const label = c.indexOf('cmd') === 0 || c.indexOf('powershell') === 0 ? 'WINDOWS' : 'BASH';
+    return '<div class="cmd-window">' +
+      '<div class="cmd-titlebar"><span class="cmd-dots"><i></i><i></i><i></i></span>' +
+      '<span class="cmd-title">' + label + '</span>' +
+      '<button class="copy-btn" onclick="copyCmd(\'' + safe + '\',this)">Copy</button></div>' +
+      '<div class="cmd-body"><span class="cmd-logo">' + shell + '</span><span class="cmd-text">' + esc(c) + '</span></div>' +
+      '</div>';
+  }).join('');
 }
 function highlight(s) {
   return '<mark>' + esc(s) + '</mark>';
@@ -2889,6 +3045,42 @@ function progress6Html(currentNum) {
   return out + '</div>';
 }
 
+// Build a compact decision-path breadcrumb / mini-flow bar from the recorded
+// navStack plus the current node. Each step becomes a small chip showing its
+// step number and a short label; the current node is emphasized.
+function decisionBreadcrumbHtml() {
+  if (!currentTree || !currentTree.nodes) return '';
+  const labelFor = (key) => {
+    const n = currentTree.nodes[key];
+    if (!n) return null;
+    const text = n.step || n.action || n.prompt || key;
+    const short = String(text).replace(/^Step\s*\d+\s*[&:]\s*/i, '').replace(/^Step\s*\d+\s*-\s*/i, '');
+    return short.trim() || key;
+  };
+  let path = [];
+  if (navStack && navStack.length) path = path.concat(navStack);
+  if (currentNodeKey && navStack.indexOf(currentNodeKey) === -1) path.push(currentNodeKey);
+  // collapse consecutive duplicates (loops / revisit to same node)
+  const chain = [];
+  path.forEach(k => { if (!chain.length || chain[chain.length-1] !== k) chain.push(k); });
+  if (!chain.length) return '';
+  const endNode = currentTree.nodes[currentNodeKey] && currentTree.nodes[currentNodeKey].is_end;
+  const chips = chain.slice(-8).map((k, i) => {
+    const lb = labelFor(k);
+    const isCur = k === currentNodeKey;
+    const st = currentTree.nodes[k] ? stepToNum(currentTree.nodes[k].step) : '';
+    return '<div class="dpath-chip' + (isCur ? ' cur' : '') + '" title="' + esc(k) + '">' +
+           (st ? '<b>' + st + '</b>' : '') + '<span>' + esc(lb) + '</span>' +
+           '<svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></div>';
+  }).join('');
+  const tail = endNode
+    ? '<div class="dpath-chip done" title="End node"><b>6</b><span>Resolution &amp; Documentation</span></div>'
+    : '<div class="dpath-chip end" title="Decision pending"><svg class="icon" viewBox="0 0 24 24"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/></svg><span>Awaiting decision</span></div>';
+  return '<div class="dpath-bar" role="navigation" aria-label="Decision path">' +
+         '<svg class="icon dpath-label" viewBox="0 0 24 24"><path d="M5 3h14v14l-7 4-7-4V3z"/><path d="M8 8h8M8 12h5"/></svg>' +
+         '<div class="dpath-flow">' + chips + tail + '</div></div>';
+}
+
 function wsShell(auditHtml) {
   const auditSnippet = '<pre class="audit">' + esc(auditHtml ? auditHtml.join('\n') : 'No actions yet.') + '</pre>';
   const treeIdHtml = currentTree ? esc(currentTree.id) : '';
@@ -2901,6 +3093,7 @@ function wsShell(auditHtml) {
     '<span class="label">Active Session' + (currentTree ? ': ' + esc(currentTree.symptom) : '') + '</span>' +
     '<span class="spacer"></span>' + headBtns +
     '</div>' +
+    '<div class="dpath-wrap" id="dpath-wrap">' + decisionBreadcrumbHtml() + '</div>' +
     '<div class="ws-main" id="ws-main">{MAIN}</div>' +
     '<div class="ws-side">' +
     '<div class="side-card"><h3><span class="live-dot"></span>Live Session — Audit Trail</h3>' + auditSnippet +
@@ -3510,8 +3703,18 @@ function viewTicket(id) {
 
 async function resolveTicket(id) {
   const t = tickets.find(x => x.id === id);
-  const resolution = prompt('Resolution / root-cause summary for ticket ' + id + ':');
-  if (resolution == null) return;
+  inputModal('Mark ticket ' + id + ' resolved',
+    'Enter the resolution / root-cause summary. It will be written to the ticket permanently.',
+    (t.resolution || ''), (resolution) => {
+      if (resolution == null) return;
+      submitResolution(id, String(resolution).trim());
+    });
+}
+
+async function submitResolution(id, resolution) {
+  if (!resolution) { toast('Resolution cannot be empty.', true); return; }
+  const t = tickets.find(x => x.id === id);
+  if (!t) return;
   t.resolution = resolution;
   const res = await fetch('/api/tickets/' + id, { method: 'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ resolution: resolution }) });
   if (!res.ok) { toast('Failed to update ticket', true); return; }
@@ -5010,10 +5213,9 @@ showTab('triage');
     }).join('');
   }
 
-  /* replace the legacy prompt()-based helper with a modal-free inline approach */
+  /* inline input helper (no native prompt()); returns '' on cancel for CLI-style callbacks */
   function modalAsk(title, def, cb){
-    const v = prompt(title, def);
-    cb(v == null ? '' : v);
+    inputModal(title, '', def, cb);
   }
 
   /* --- Active Job lifecycle --- */
