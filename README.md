@@ -1,5 +1,7 @@
 ZAHIR IT Support Centre — Offline IT Operations Command Center (v12.1)
 
+> **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
+
 A fast, zero-dependency, 100% offline IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
 Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 600 validated L1, L2, and L3 playbooks baked directly into the binary.
 
