@@ -1,7 +1,8 @@
 IT_Troubleshooter
 IT_Troubleshooter_Portable.exe
+troubleshooter
 backups/
 tickets.json
+branding.json
 __pycache__/
 *.pyc
-troubleshooter
