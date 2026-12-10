@@ -26,7 +26,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v14.0"
+const APP_VERSION = "v15.0"
 
 //go:embed databank.json
 var embeddedDatabank []byte

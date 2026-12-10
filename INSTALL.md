@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v12.1)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v15.0)
 
 A complete guide for deploying the **Offline IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, and running the standalone Windows portable executable on field laptops.
 
