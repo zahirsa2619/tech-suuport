@@ -20,13 +20,19 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v15.0"
+const APP_VERSION = "v20.0"
+
+// PAGE_SIZE is the number of playbook trees returned per page by the opt-in
+// GET /api/databank?page=N pagination parameter. Omitting page returns the
+// full databank so existing clients keep working unchanged.
+const PAGE_SIZE = 60
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -986,11 +992,13 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 	}
 	var trees []Tree
 	if json.Unmarshal(data, &trees) != nil {
-		// not JSON-structured for normalisation: serve verbatim
+		// not JSON-structured for normalisation: serve verbatim (pagination
+		// unsupported for non-structured payloads)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(data)
 		return
 	}
+	out := data
 	changed := false
 	for i := range trees {
 		if trees[i].SupportLevel == "" || !validSupportLevels[trees[i].SupportLevel] {
@@ -998,19 +1006,57 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 			changed = true
 		}
 	}
-	if !changed {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
+	if changed {
+		marshaled, err := json.MarshalIndent(trees, "", "  ")
+		if err == nil {
+			out = marshaled
+		}
 	}
-	out, err := json.MarshalIndent(trees, "", "  ")
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
+	if page, ok := databankPage(r); ok {
+		pageTreePayload(w, r, trees, page)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(out)
+}
+
+// databankPage parses the optional ?page=N query parameter. It returns
+// (page, true) when a well-formed positive page is supplied, else (0, false).
+func databankPage(r *http.Request) (int, bool) {
+	raw := strings.TrimSpace(r.URL.Query().Get("page"))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
+}
+
+// pageTreePayload writes a single page of the databank as a JSON fragment:
+// a flat slice of the first PAGE_SIZE playbooks at the given 1-based page.
+// The page index starts at 1 (default view) and is never zero or negative.
+func pageTreePayload(w http.ResponseWriter, r *http.Request, trees []Tree, page int) {
+	start := (page - 1) * PAGE_SIZE
+	if start >= len(trees) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+		return
+	}
+	end := start + PAGE_SIZE
+	if end > len(trees) {
+		end = len(trees)
+	}
+	trimmed := trees[start:end]
+	payload, err := json.MarshalIndent(trimmed, "", "  ")
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(payload)
 }
 
 // backUpFile copies the current contents of path into backupDir with a

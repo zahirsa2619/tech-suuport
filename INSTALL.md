@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v15.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v20.0)
 
 A complete guide for deploying the **Offline IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, and running the standalone Windows portable executable on field laptops.
 
@@ -7,7 +7,7 @@ A complete guide for deploying the **Offline IT Operations Command Center** on L
 ## 1. System Requirements
 
 * **Server OS:** Debian 12/13, Ubuntu 22.04/24.04, or Proxmox LXC/VM (`x86_64` or `ARM64`)
-* **Hardware:** 1 vCPU, 128 MB RAM, 100 MB disk space
+* **Hardware:** 1 vCPU, 128 MB RAM, 100 MB disk space (the v20.0 databank with 5,000 embedded playbooks needs ~45 MB for the compiled binary plus the JSON databank)
 * **Network:** TCP port `8080` open on your local LAN (100% offline operation)
 * **Portable Field Client:** Any Windows 10/11 PC or USB flash drive
 
