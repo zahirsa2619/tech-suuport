@@ -26,7 +26,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v13.0"
+const APP_VERSION = "v14.0"
 
 //go:embed databank.json
 var embeddedDatabank []byte
@@ -740,6 +740,7 @@ type Tree struct {
 	Symptom        string              `json:"symptom"`
 	Severity       string              `json:"severity,omitempty"`
 	SupportLevel   string              `json:"support_level,omitempty"`
+	OSFamily       string              `json:"os_family,omitempty"`
 	Keywords       []string            `json:"keywords"`
 	Step1Intake    []string            `json:"step1_intake"`
 	StartNode      string              `json:"start_node"`
@@ -2928,6 +2929,22 @@ const htmlUI = `<!DOCTYPE html>
   .deep-hit { display:inline-block; background:#7c3aed; color:#fff; font-size:0.68rem; padding:2px 7px; border-radius:10px; font-weight:700; }
   .tree-card mark { background:#facc15; color:#0f172a !important; }
 
+  /* --- Catalog view tabs + OS Family grouping (v14.0) --- */
+  .os-badge { text-transform:none; font-weight:700; }
+  .grid-tabs { display:flex; align-items:center; gap:0.5rem; margin-bottom:0.9rem; padding:0.4rem 0.5rem; background:#0f172a; border:1px solid #24344d; border-radius:10px; flex-wrap:wrap; }
+  .grid-tab { background:#152237; color:#cbd5e1; border:1px solid #24344d; border-radius:8px; padding:0.35rem 0.85rem; font-size:0.8rem; cursor:pointer; }
+  .grid-tab.active { background:#0284c7; border-color:#0284c7; color:#fff; }
+  .grid-count { margin-left:auto; color:#94a3b8; font-size:0.78rem; }
+  .os-group { margin-bottom:1.4rem; }
+  .os-group-head { display:flex; align-items:center; gap:0.6rem; margin:0.6rem 0 0.4rem 0; }
+  .os-group-count { color:#94a3b8; font-size:0.78rem; font-weight:600; }
+  .os-lvl { margin:0 0 0.7rem 0.4rem; }
+  .os-lvl-head { display:flex; align-items:center; gap:0.5rem; margin-bottom:0.4rem; }
+  .os-lvl-count { color:#64d8cb; font-size:0.7rem; font-weight:700; background:#0f2020; border:1px solid #0e7490; border-radius:10px; padding:1px 8px; }
+  .os-lvl-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr)); gap:0.8rem; }
+  .os-lvl-grid .tree-card { margin:0; }
+  .center-grid .grid-tabs + .os-group:first-of-type { margin-top:0.2rem; }
+
   /* --- Active session header toolbar (wsShell) --- */
   .ws-topbar { display:flex; align-items:center; gap:8px; margin-bottom:0.9rem; padding:0.5rem 0.9rem; background:#111a2e; border:1px solid #24344d; border-radius:10px; flex-wrap:wrap; }
   .ws-topbar .label { color:#94a3b8; font-size:0.82rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
@@ -3334,7 +3351,7 @@ const htmlUI = `<!DOCTYPE html>
 </head>
  <body>
 <div class="appbar">
-   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">v13.0</span></div>
+   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">APP_VERSION</span></div>
    <span class="appbar-tabs"></span>
    <span class="spacer"></span>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
@@ -3392,6 +3409,8 @@ let navStack = []; // node key history for step-back (undo)
 let activeCategory = 'All';
 let activeSeverity = 'All';
 let activeSupportLevel = 'All';
+let activeOSFamily = 'All';
+let treeViewMode = 'grid'; // 'grid' = flat cards, 'os' = OS-Family grouped tree view
 let homeQuery = '';
 let generatedTree = null;
 let operatorName = localStorage.getItem('operator') || '';
@@ -3726,7 +3745,23 @@ function supportLevelBadge(level) {
   return '<span class="badge sup-badge" style="color:' + color + ';border-color:' + color + '">' + esc(lv) + '</span>';
 }
 
+function osFamilyBadge(fam) {
+  if (!fam) return '';
+  const colors = {
+    'Windows': '#2563eb',
+    'Linux & Unix': '#f59e0b',
+    'Virtualization & VDI': '#7c3aed',
+    'macOS & Mobile': '#0d9488',
+    'Networking & Firewalls': '#dc2626',
+    'Cloud, Containers & DevOps': '#0891b2',
+    'Hardware & Peripherals': '#64748b'
+  };
+  const color = colors[fam] || '#6b7280';
+  return '<span class="badge os-badge" title="OS Family" style="color:' + color + ';border-color:' + color + '">' + esc(fam) + '</span>';
+}
+
 const SUPPORT_LEVELS = ['L1-Helpdesk', 'L2-SysAdmin', 'L3-Architect'];
+const OS_FAMILIES = ['Windows', 'Linux & Unix', 'Virtualization & VDI', 'macOS & Mobile', 'Networking & Firewalls', 'Cloud, Containers & DevOps', 'Hardware & Peripherals'];
 
 function copyCmd(cmd, btn) {
   const done = () => {
@@ -3807,6 +3842,11 @@ function renderHome(filter) {
           '<div class="rail-sev">' +
           '<button class="sev-btn' + (activeSupportLevel === 'All' ? ' active' : '') + '" onclick="activeSupportLevel=\'All\';renderHome(\'\')">All tiers</button>' +
           SUPPORT_LEVELS.map(lv => '<button class="sev-btn' + (activeSupportLevel === lv ? ' active' : '') + '" onclick="activeSupportLevel=\'' + lv + '\';renderHome(\'\')">' + (lv.indexOf('L1') === 0 ? '&#128682;' : (lv.indexOf('L2') === 0 ? '&#128736;' : '&#128264;')) + ' ' + lv + '</button>').join('') +
+          '</div>' +
+          '<h3 class="rail-sep" style="margin-top:0.85rem">OS Family</h3>' +
+          '<div class="rail-sev">' +
+          '<button class="sev-btn' + (activeOSFamily === 'All' ? ' active' : '') + '" onclick="activeOSFamily=\'All\';renderHome(\'\')">All OS families</button>' +
+          OS_FAMILIES.map(f => '<button class="sev-btn' + (activeOSFamily === f ? ' active' : '') + '" onclick="activeOSFamily=\'' + esc(f) + '\';renderHome(\'\')">' + esc(f) + '</button>').join('') +
           '</div></div>';
 
   // right rail widgets
@@ -3984,6 +4024,7 @@ function renderHomeGrid() {
   if (activeCategory !== 'All') pool = pool.filter(t => t.category === activeCategory);
   if (activeSeverity !== 'All') pool = pool.filter(t => (t.severity||'').toUpperCase().indexOf(activeSeverity) === 0);
   if (activeSupportLevel !== 'All') pool = pool.filter(t => (t.support_level || 'L1-Helpdesk') === activeSupportLevel);
+  if (activeOSFamily !== 'All') pool = pool.filter(t => (t.os_family || '') === activeOSFamily);
 
   // Deep-indexed, multi-token relevance scoring with IT synonym expansion.
   const queryTokens = q ? q.split(/\s+/).filter(Boolean) : [];
@@ -3996,32 +4037,83 @@ function renderHomeGrid() {
     filtered = pool.map(t => ({ t: t, score: 0, deep: false }));
   }
 
+  const viewTabs =
+    '<div class="grid-tabs">' +
+    '<button class="grid-tab' + (treeViewMode === 'grid' ? ' active' : '') + '" onclick="treeViewMode=\'grid\';renderHomeGrid()">&#9874; Grid View</button>' +
+    '<button class="grid-tab' + (treeViewMode === 'os' ? ' active' : '') + '" onclick="treeViewMode=\'os\';renderHomeGrid()">&#128187; OS-Level Tree View</button>' +
+    '<span class="grid-count">' + filtered.length + ' playbook' + (filtered.length === 1 ? '' : 's') + '</span>' +
+    '</div>';
+
   let html = '';
-  filtered.forEach(r => {
-    const t = r.t;
-    const sym = highlightMatches(t.symptom, queryTokens);
-    const kw = highlightMatches(((t.keywords||[]).slice(0,3).join(' · ')), queryTokens);
-    const deepBadge = r.deep ? '<span class="deep-hit" title="Matched in a CLI command or decision step">&#128269; CLI / cmd</span>' : '';
-    html += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
-            '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + deepBadge + '</div>' +
-            '<h3 class="sym">' + sym + '</h3>' +
-            '<div class="kw">' + kw + '</div>' +
-            '<div class="tc-footer">' +
-            '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + (q && r.score > 0 ? ' &middot; relevance ' + r.score : '') + '</span>' +
-            '<span style="display:flex;gap:0.3rem">' +
-            '<button class="gi-btn" title="Offline Field Dispatch Worksheet" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
-            '<button class="gi-btn" title="Step-by-step SOP / print view" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">&#128424; SOP</button>' +
-            '</span>' +
-            '</div></div>';
-  });
-  if (!filtered.length) html =
-    '<div class="card tree-item" style="grid-column:1/-1">' +
-    '<div class="muted">No matching trees. Generate a new playbook with the <b>Dynamic AI Playbook Generator</b> below.</div>' +
-    '<div style="margin-top:0.7rem;display:flex;flex-wrap:wrap;gap:0.5rem">' +
-    '<input type="text" id="gen-backfill" style="flex:1;min-width:200px" placeholder="Symptom / issue to generate a playbook for…" value="' + esc(homeQuery) + '">' +
-    '<button class="btn-next btn-small" style="margin:0" onclick="openGenerator(document.getElementById(\'gen-backfill\').value)">&#10024; Generate Dynamic AI Playbook</button>' +
-    '</div></div>';
-  grid.innerHTML = html;
+  if (treeViewMode === 'os' && !q) {
+    // Group by OS Family, nested by Support Level (L1 -> L2 -> L3)
+    const fams = [];
+    filtered.forEach(r => { const f = r.t.os_family || 'Uncategorized'; if (!fams.includes(f)) fams.push(f); });
+    const famOrder = OS_FAMILIES.concat(['Uncategorized']);
+    fams.sort((a,b) => famOrder.indexOf(a) - famOrder.indexOf(b));
+    const lvlOrder = ['L1-Helpdesk','L2-SysAdmin','L3-Architect'];
+    fams.forEach(f => {
+      const famTrees = filtered.filter(r => (r.t.os_family || 'Uncategorized') === f);
+      let famBody = '';
+      lvlOrder.forEach(lv => {
+        const grp = famTrees.filter(r => (r.t.support_level || 'L1-Helpdesk') === lv);
+        if (!grp.length) return;
+        famBody += '<div class="os-lvl">' +
+                   '<div class="os-lvl-head">' + supportLevelBadge(lv) + '<span class="os-lvl-count">' + grp.length + '</span></div>' +
+                   '<div class="os-lvl-grid">';
+        grp.forEach(r => {
+          const t = r.t;
+          const sym = highlightMatches(t.symptom, queryTokens);
+          const kw = highlightMatches(((t.keywords||[]).slice(0,3).join(' · ')), queryTokens);
+          famBody += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
+                     '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + deepBadge(r.deep) + '</div>' +
+                     '<h3 class="sym">' + sym + '</h3>' +
+                     '<div class="kw">' + kw + '</div>' +
+                     '<div class="tc-footer">' +
+                     '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
+                     '<span style="display:flex;gap:0.3rem">' +
+                     '<button class="gi-btn" title="Offline Field Dispatch Worksheet" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
+                     '<button class="gi-btn" title="Step-by-step SOP / print view" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">&#128424; SOP</button>' +
+                     '</span></div></div>';
+        });
+        famBody += '</div></div>';
+      });
+      html += '<div class="os-group">' +
+              '<h3 class="os-group-head">' + osFamilyBadge(f) + ' <span class="os-group-count">' + famTrees.length + '</span></h3>' +
+              famBody +
+              '</div>';
+    });
+  } else {
+    filtered.forEach(r => {
+      const t = r.t;
+      const sym = highlightMatches(t.symptom, queryTokens);
+      const kw = highlightMatches(((t.keywords||[]).slice(0,3).join(' · ')), queryTokens);
+      const deepBadge = r.deep ? '<span class="deep-hit" title="Matched in a CLI command or decision step">&#128269; CLI / cmd</span>' : '';
+      html += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
+              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + osFamilyBadge(t.os_family) + deepBadge + '</div>' +
+              '<h3 class="sym">' + sym + '</h3>' +
+              '<div class="kw">' + kw + '</div>' +
+              '<div class="tc-footer">' +
+              '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + (q && r.score > 0 ? ' &middot; relevance ' + r.score : '') + '</span>' +
+              '<span style="display:flex;gap:0.3rem">' +
+              '<button class="gi-btn" title="Offline Field Dispatch Worksheet" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
+              '<button class="gi-btn" title="Step-by-step SOP / print view" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">&#128424; SOP</button>' +
+              '</span>' +
+              '</div></div>';
+    });
+    if (!filtered.length) html =
+      '<div class="card tree-item" style="grid-column:1/-1">' +
+      '<div class="muted">No matching trees. Generate a new playbook with the <b>Dynamic AI Playbook Generator</b> below.</div>' +
+      '<div style="margin-top:0.7rem;display:flex;flex-wrap:wrap;gap:0.5rem">' +
+      '<input type="text" id="gen-backfill" style="flex:1;min-width:200px" placeholder="Symptom / issue to generate a playbook for…" value="' + esc(homeQuery) + '">' +
+      '<button class="btn-next btn-small" style="margin:0" onclick="openGenerator(document.getElementById(\'gen-backfill\').value)">&#10024; Generate Dynamic AI Playbook</button>' +
+      '</div></div>';
+  }
+  grid.innerHTML = viewTabs + html;
+}
+
+function deepBadge(deep) {
+  return deep ? '<span class="deep-hit" title="Matched in a CLI command or decision step">&#128269; CLI / cmd</span>' : '';
 }
 
 // Debounced handler bound to the search input. Updates the query in place and
@@ -5722,6 +5814,10 @@ function renderTreeEditor(t) {
     '<div><label>Support tier</label><select id="e_level" onchange="editorUpdates()">' +
     SUPPORT_LEVELS.map(lv => '<option value="' + lv + '"' + ((t.support_level || 'L1-Helpdesk') === lv ? ' selected' : '') + '>' + lv + '</option>').join('') +
     '</select></div>' +
+    '<div><label>OS Family</label><select id="e_osfamily" onchange="editorUpdates()">' +
+    '<option value=""' + (!t.os_family ? ' selected' : '') + '>(auto-detect)</option>' +
+    OS_FAMILIES.map(f => '<option value="' + f + '"' + ((t.os_family || '') === f ? ' selected' : '') + '>' + f + '</option>').join('') +
+    '</select></div>' +
     '</div>' +
     '<label>Symptom</label><input type="text" id="e_sym" value="' + esc(t.symptom) + '" oninput="editorUpdates()">' +
     '<label>Keywords (comma-separated)</label><input type="text" id="e_kw" value="' + esc((t.keywords||[]).join(', ')) + '" oninput="editorUpdates()">' +
@@ -5750,12 +5846,14 @@ function editorUpdates() {
   const startVal = document.getElementById('e_start');
   const intakeVal = document.getElementById('e_intake');
   const levelVal = document.getElementById('e_level');
+  const osVal = document.getElementById('e_osfamily');
   if (t && catVal) t.category = catVal.value;
   if (t && symVal) t.symptom = symVal.value;
   if (t && kwVal) t.keywords = kwVal.value.split(',').map(x => x.trim()).filter(Boolean);
   if (t && startVal) t.start_node = startVal.value;
   if (t && intakeVal) t.step1_intake = intakeVal.value.split('\n').map(x => x.trim()).filter(Boolean);
   if (t && levelVal) t.support_level = levelVal.value;
+  if (t && osVal) { if (osVal.value) t.os_family = osVal.value; else delete t.os_family; }
   if (t && idVal) t.id = idVal.value.trim() || t.id;
 }
 
@@ -5959,10 +6057,11 @@ function sopHeader(t, showButtons) {
           '<span class="sop-tag">' + esc(t.category) + '</span>' +
           '<span class="sop-tag">Tier: ' + esc(t.support_level || 'L1-Helpdesk') + '</span>' +
           '<span class="sop-tag">Severity: ' + esc(t.severity || 'N/A') + '</span>' +
+          (t.os_family ? '<span class="sop-tag">OS: ' + esc(t.os_family) + '</span>' : '') +
           '</div>';
   html += '<div style="margin-bottom:1rem">' +
           '<h2 style="margin:0.2rem 0;font-size:1.5rem">' + esc(t.symptom) + '</h2>' +
-          '<div class="muted">Tree ID: ' + esc(t.id) + ' &middot; Category: ' + esc(t.category) + ' &middot; Severity: ' + severityBadge(t.severity) + ' ' + supportLevelBadge(t.support_level) + '</div>' +
+          '<div class="muted">Tree ID: ' + esc(t.id) + ' &middot; Category: ' + esc(t.category) + ' &middot; Severity: ' + severityBadge(t.severity) + ' ' + supportLevelBadge(t.support_level) + ' ' + osFamilyBadge(t.os_family) + '</div>' +
           '</div>';
   html += '<div class="sop-method-banner"><div class="m-title">CompTIA Tech+ 6-Step Guided Diagnostic Method</div>' +
           '<ul>' +
@@ -7085,7 +7184,8 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(htmlUI))
+		page := strings.ReplaceAll(htmlUI, "APP_VERSION", APP_VERSION)
+		_, _ = w.Write([]byte(page))
 	})
 
 	http.HandleFunc("/api/databank", func(w http.ResponseWriter, r *http.Request) {
