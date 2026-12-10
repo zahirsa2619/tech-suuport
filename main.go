@@ -2930,7 +2930,7 @@ const htmlUI = `<!DOCTYPE html>
   .tree-card mark { background:#facc15; color:#0f172a !important; }
 
   /* --- Catalog view tabs + OS Family grouping (v14.0) --- */
-  .os-badge { text-transform:none; font-weight:700; }
+  .os-badge { text-transform:none; color:#e0f2fe; background:rgba(56,189,248,0.16); border:1px solid rgba(56,189,248,0.35); font-weight:600; }
   .grid-tabs { display:flex; align-items:center; gap:0.5rem; margin-bottom:0.9rem; padding:0.4rem 0.5rem; background:#0f172a; border:1px solid #24344d; border-radius:10px; flex-wrap:wrap; }
   .grid-tab { background:#152237; color:#cbd5e1; border:1px solid #24344d; border-radius:8px; padding:0.35rem 0.85rem; font-size:0.8rem; cursor:pointer; }
   .grid-tab.active { background:#0284c7; border-color:#0284c7; color:#fff; }
@@ -3173,6 +3173,7 @@ const htmlUI = `<!DOCTYPE html>
   /* light-theme text contrast fixes: near-white glyphs on white cards */
   html[data-theme="light"] .tree-card, html[data-theme="light"] .right-widget,
   html[data-theme="light"] .rail, html[data-theme="light"] .probe-card { color:#0f172a; }
+  html[data-theme="light"] .os-badge { color:#0369a1; background:rgba(2,132,199,0.12); border:1px solid rgba(2,132,199,0.30); }
   html[data-theme="light"] .tree-card .sym, html[data-theme="light"] .tree-card h3,
   html[data-theme="light"] .recent-item, html[data-theme="light"] .recent-item .rsym { color:#0f172a; }
   html[data-theme="light"] .tree-card .kw, html[data-theme="light"] .recent-item .rt,
@@ -3747,17 +3748,7 @@ function supportLevelBadge(level) {
 
 function osFamilyBadge(fam) {
   if (!fam) return '';
-  const colors = {
-    'Windows': '#2563eb',
-    'Linux & Unix': '#f59e0b',
-    'Virtualization & VDI': '#7c3aed',
-    'macOS & Mobile': '#0d9488',
-    'Networking & Firewalls': '#dc2626',
-    'Cloud, Containers & DevOps': '#0891b2',
-    'Hardware & Peripherals': '#64748b'
-  };
-  const color = colors[fam] || '#6b7280';
-  return '<span class="badge os-badge" title="OS Family" style="color:' + color + ';border-color:' + color + '">' + esc(fam) + '</span>';
+  return '<span class="badge os-badge" title="OS Family">' + esc(fam) + '</span>';
 }
 
 const SUPPORT_LEVELS = ['L1-Helpdesk', 'L2-SysAdmin', 'L3-Architect'];
