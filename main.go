@@ -2,10 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,7 +31,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v20.0"
+const APP_VERSION = "v21.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -982,47 +986,241 @@ func normalizeSupportLevel(level string) string {
 	return "L1-Helpdesk"
 }
 
-func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
-	dbMu.RLock()
-	defer dbMu.RUnlock()
+// databankRespCache caches the canonical full-databank response data: the
+// parsed []Tree slice, the pre-marshaled raw/gzip JSON, and the ETag, keyed on
+// the databank.json modification time. The databank is a large static file
+// (~22 MB); caching its parsed slice, hash and compressed bytes avoids re-reading,
+// re-unmarshaling and re-compressing it on every /api/databank request.
+type databankRespCache struct {
+	mu      sync.Mutex
+	modTime time.Time
+	trees   []Tree
+	raw     []byte
+	gzip    []byte
+	etag    string
+	total   int
+}
+
+var databankCache databankRespCache
+
+// snapshot is the immutable set of derived values produced from a single
+// databank.json read. It is built off the hot path (I/O + unmarshal + gzip
+// + hashing) and atomically swapped into databankRespCache, so readers never
+// block on disk I/O or compression while serving a request.
+type snapshot struct {
+	trees   []Tree
+	raw     []byte
+	gzip    []byte
+	etag    string
+	total   int
+	modTime time.Time
+	ok      bool
+}
+
+// build reads databank.json and derives every cached value. It performs all
+// disk I/O, JSON unmarshaling/marshaling, gzip compression and hashing without
+// holding the cache lock. ok is false when the file is unreadable or not a
+// structured tree array (so the caller falls back to buffered handling).
+func (b *databankRespCache) build() snapshot {
+	s := snapshot{}
+	fi, err := os.Stat(databankFile)
+	if err != nil {
+		return s
+	}
+	s.modTime = fi.ModTime()
 	data, err := os.ReadFile(databankFile)
 	if err != nil {
-		http.Error(w, "databank.json not found", http.StatusInternalServerError)
-		return
+		return s
 	}
 	var trees []Tree
 	if json.Unmarshal(data, &trees) != nil {
-		// not JSON-structured for normalisation: serve verbatim (pagination
-		// unsupported for non-structured payloads)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(data)
-		return
+		// Non-structured payload: not cacheable under the same shape.
+		return s
 	}
-	out := data
-	changed := false
 	for i := range trees {
 		if trees[i].SupportLevel == "" || !validSupportLevels[trees[i].SupportLevel] {
 			trees[i].SupportLevel = normalizeSupportLevel(trees[i].SupportLevel)
-			changed = true
 		}
 	}
-	if changed {
-		marshaled, err := json.MarshalIndent(trees, "", "  ")
-		if err == nil {
-			out = marshaled
-		}
+	payload, err := json.MarshalIndent(trees, "", "  ")
+	if err != nil {
+		return s
 	}
-	if page, ok := databankPage(r); ok {
-		pageTreePayload(w, r, trees, page)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(out)
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, _ = gz.Write(payload)
+	_ = gz.Close()
+	sum := sha256.Sum256(payload)
+	s.trees = trees
+	s.raw = payload
+	s.gzip = buf.Bytes()
+	s.etag = `"` + hex.EncodeToString(sum[:]) + `"`
+	s.total = len(trees)
+	s.ok = true
+	return s
 }
 
-// databankPage parses the optional ?page=N query parameter. It returns
-// (page, true) when a well-formed positive page is supplied, else (0, false).
-func databankPage(r *http.Request) (int, bool) {
+// swap atomically stores a fresh snapshot under the write lock. It takes
+// ownership of s and must not be called with a stale snapshot built for an
+// older mtime (build only produces fresh snapshots).
+func (b *databankRespCache) swap(s snapshot) {
+	b.mu.Lock()
+	b.modTime = s.modTime
+	b.trees = s.trees
+	b.raw = s.raw
+	b.gzip = s.gzip
+	b.etag = s.etag
+	b.total = s.total
+	b.mu.Unlock()
+}
+
+// load returns a copy of the current cached snapshot fields if the cache is
+// fresh (matches databank.json's mtime), first rebuilding it from disk when the
+// file changed or was never loaded. On an unreadable or non-structured file it
+// returns ok=false and the caller falls through to buffered serving.
+func (b *databankRespCache) load() snapshot {
+	var s snapshot
+	b.mu.Lock()
+	mtime := b.modTime
+	cached := b.raw != nil
+	b.mu.Unlock()
+
+	if cached {
+		if fi, err := os.Stat(databankFile); err == nil && fi.ModTime().Equal(mtime) {
+			b.mu.Lock()
+			s.trees = b.trees
+			s.raw = b.raw
+			s.gzip = b.gzip
+			s.etag = b.etag
+			s.total = b.total
+			s.modTime = b.modTime
+			s.ok = b.raw != nil
+			b.mu.Unlock()
+			return s
+		}
+	}
+
+	fresh := b.build()
+	if !fresh.ok {
+		return fresh
+	}
+	b.swap(fresh)
+	return fresh
+}
+
+// serve serves the cached full-databank response under the middleware contract
+// (ETag + Cache-Control no-cache + Vary, an If-None-Match-driven 304, and gzip
+// when the client requests it), refreshing the cache from disk if the databank
+// file changed. It reports whether it handled the request so the caller can
+// fall through to buffering. Eligibility for the fast path (no page/category/q,
+// GET, exact path) is verified by apiMiddleware before this is called. All disk
+// I/O and compression happen before the response is written to the socket.
+func (b *databankRespCache) serve(w http.ResponseWriter, r *http.Request) bool {
+	s := b.load()
+	if !s.ok {
+		return false
+	}
+	return b.serveFields(s, w, r)
+}
+
+// serveFields writes the given cached snapshot's response without touching
+// disk or the cache lock (the snapshot is immutable once built).
+func (b *databankRespCache) serveFields(s snapshot, w http.ResponseWriter, r *http.Request) bool {
+	if s.raw == nil {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Total-Count", strconv.Itoa(s.total))
+	w.Header().Set("X-Total-Pages", strconv.Itoa((s.total+PAGE_SIZE-1)/PAGE_SIZE))
+	w.Header().Set("ETag", s.etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Vary", "Accept-Encoding")
+
+	if r.Header.Get("If-None-Match") == s.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+
+	useGzip := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && len(s.raw) > 0
+	if useGzip {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(s.gzip)
+		return true
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(s.raw)
+	return true
+}
+
+func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
+	dbMu.RLock()
+	defer dbMu.RUnlock()
+
+	// All filtered (?category=, ?q=) and paginated (?page=) requests reuse the
+	// cached parsed []Tree slice when available, avoiding a ~22 MB re-read and
+	// re-unmarshal of databank.json on every request.
+	cached, ok := databankCache.treesNow(r)
+	if !ok {
+		data, err := os.ReadFile(databankFile)
+		if err != nil {
+			http.Error(w, "databank.json not found", http.StatusInternalServerError)
+			return
+		}
+		var trees []Tree
+		if json.Unmarshal(data, &trees) != nil {
+			// not JSON-structured for normalisation: serve verbatim (pagination
+			// and filtering unsupported for non-structured payloads)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(data)
+			return
+		}
+		for i := range trees {
+			if trees[i].SupportLevel == "" || !validSupportLevels[trees[i].SupportLevel] {
+				trees[i].SupportLevel = normalizeSupportLevel(trees[i].SupportLevel)
+			}
+		}
+		cached = trees
+	}
+
+	// Apply server-side filters (?category= and ?q=) before pagination.
+	rows := filterDatabank(cached, r)
+
+	// Only a well-formed positive page triggers pagination; empty, malformed,
+	// zero and negative values fall through to the full databank.
+	page, present := databankPage(r)
+	if present {
+		pageTreePayload(w, rows, page)
+		return
+	}
+
+	payload, err := json.MarshalIndent(rows, "", "  ")
+	if err != nil {
+		http.Error(w, "failed to serialize databank", http.StatusInternalServerError)
+		return
+	}
+	writeDatabankHeaders(w, len(rows))
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(payload)
+}
+
+// treesNow returns a copy of the cached, normalized []Tree slice if the cache
+// is fresh, else ok=false so the caller falls back to reading databank.json. It
+// never holds the cache lock across disk I/O; on a stale/empty cache it lets the
+// caller do the read.
+func (b *databankRespCache) treesNow(r *http.Request) ([]Tree, bool) {
+	s := b.load()
+	if !s.ok || s.trees == nil {
+		return nil, false
+	}
+	return s.trees, true
+}
+
+// databankPage parses an explicit ?page=N parameter into a valid page number.
+// present is true only when N is a well-formed positive integer; empty,
+// malformed, zero and negative values are treated as "no page" (present=false)
+// so the caller falls back to serving the full databank.
+func databankPage(r *http.Request) (page int, present bool) {
 	raw := strings.TrimSpace(r.URL.Query().Get("page"))
 	if raw == "" {
 		return 0, false
@@ -1034,19 +1232,82 @@ func databankPage(r *http.Request) (int, bool) {
 	return n, true
 }
 
-// pageTreePayload writes a single page of the databank as a JSON fragment:
-// a flat slice of the first PAGE_SIZE playbooks at the given 1-based page.
-// The page index starts at 1 (default view) and is never zero or negative.
-func pageTreePayload(w http.ResponseWriter, r *http.Request, trees []Tree, page int) {
+// filterDatabank applies the optional ?category= (exact, case-insensitive) and
+// ?q= (free-text) filters to a databank slice. When neither filter is present
+// the input slice is returned unchanged. The ?q= matcher scans symptom,
+// category, id, keywords, tags, commands and expected_output.
+func filterDatabank(trees []Tree, r *http.Request) []Tree {
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if category == "" && q == "" {
+		return trees
+	}
+	category = strings.ToLower(category)
+	q = strings.ToLower(q)
+
+	keep := make([]Tree, 0, len(trees))
+	for _, t := range trees {
+		if category != "" && strings.ToLower(t.Category) != category {
+			continue
+		}
+		if q != "" && !treeMatches(t, q) {
+			continue
+		}
+		keep = append(keep, t)
+	}
+	return keep
+}
+
+// treeMatches reports whether any searchable field of a tree contains the
+// lower-cased needle q.
+func treeMatches(t Tree, q string) bool {
+	fields := []string{t.Symptom, t.Category, t.ID, t.Severity,
+		t.SupportLevel, t.OSFamily, strings.Join(t.Keywords, " "),
+		strings.Join(t.Tags, " "), strings.Join(t.Commands, " "),
+		t.ExpectedOutput}
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), q) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeDatabankHeaders sets the X-Total-Count and X-Total-Pages headers that
+// describe the full (post-filter) databank size, independent of pagination.
+func writeDatabankHeaders(w http.ResponseWriter, total int) {
+	pages := (total + PAGE_SIZE - 1) / PAGE_SIZE
+	if pages < 0 {
+		pages = 0
+	}
+	w.Header().Set("X-Total-Count", strconv.Itoa(total))
+	w.Header().Set("X-Total-Pages", strconv.Itoa(pages))
+}
+
+// pageTreePayload writes a single page of the (already filtered) databank as a
+// JSON fragment: a flat slice of up to PAGE_SIZE playbooks at the given 1-based
+// positive page, along with the total count/pages headers. Out-of-range pages
+// yield an empty array (never null).
+func pageTreePayload(w http.ResponseWriter, trees []Tree, page int) {
+	total := len(trees)
+	writeDatabankHeaders(w, total)
+	// Guard (page-1)*PAGE_SIZE against integer overflow: page is untrusted
+	// (e.g. ?page=9223372036854775807). If page is non-positive or the product
+	// would exceed the slice's extent, return an empty array safely.
+	if page <= 0 || (page-1) > total/PAGE_SIZE {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+		return
+	}
 	start := (page - 1) * PAGE_SIZE
-	if start >= len(trees) {
+	if start >= total {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("[]"))
 		return
 	}
 	end := start + PAGE_SIZE
-	if end > len(trees) {
-		end = len(trees)
+	if end > total {
+		end = total
 	}
 	trimmed := trees[start:end]
 	payload, err := json.MarshalIndent(trimmed, "", "  ")
@@ -1057,6 +1318,48 @@ func pageTreePayload(w http.ResponseWriter, r *http.Request, trees []Tree, page 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(payload)
+}
+
+// domainStat is one entry of GET /api/domains: a distinct playbook category
+// together with the number of playbooks it contains.
+type domainStat struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// handleDomains responds to GET /api/domains with the distinct playbook
+// categories (domains) in databank.json and the playbook count per domain,
+// sorted by name.
+func handleDomains(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	dbMu.RLock()
+	defer dbMu.RUnlock()
+	trees, ok := databankCache.treesNow(r)
+	if !ok {
+		var loaded []Tree
+		if data, err := os.ReadFile(databankFile); err == nil {
+			_ = json.Unmarshal(data, &loaded)
+		}
+		if len(loaded) == 0 {
+			_ = json.Unmarshal(embeddedDatabank, &loaded)
+		}
+		trees = loaded
+	}
+	counts := make(map[string]int)
+	for _, t := range trees {
+		if t.Category != "" {
+			counts[t.Category]++
+		}
+	}
+	stats := make([]domainStat, 0, len(counts))
+	for name, c := range counts {
+		stats = append(stats, domainStat{Name: name, Count: c})
+	}
+	sort.Slice(stats, func(i, j int) bool { return stats[i].Name < stats[j].Name })
+	writeJSON(w, http.StatusOK, stats)
 }
 
 // backUpFile copies the current contents of path into backupDir with a
@@ -7212,6 +7515,144 @@ func openBrowser(url string) {
 	}
 }
 
+// maxBufferBytes bounds how much of a downstream response apiMiddleware will
+// hold in memory so it can compute an ETag and compress the body. Large or
+// streaming responses (notably /api/download/*) are routed around the
+// middleware in rootHandler, so this cap guards against pathological responses
+// rather than serving large payloads. When the cap is exceeded the middleware
+// responds 413 so an attacker cannot force unbounded memory growth.
+const maxBufferBytes = 32 << 20 // 32 MiB
+
+// bodyRecorder buffers a downstream response so the middleware can compute a
+// stable ETag (hash of the body) and, when requested, re-emit the body
+// gzip-compressed. It captures status and headers without committing them, and
+// stops buffering (flagging overflow) once maxBufferBytes is reached.
+type bodyRecorder struct {
+	header   http.Header
+	status   int
+	body     bytes.Buffer
+	overflow bool
+	capacity int
+}
+
+func (b *bodyRecorder) Header() http.Header {
+	if b.header == nil {
+		b.header = make(http.Header)
+	}
+	return b.header
+}
+
+func (b *bodyRecorder) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bodyRecorder) Write(p []byte) (int, error) {
+	remaining := b.capacity - b.body.Len()
+	if len(p) > remaining {
+		// Refuse to buffer unbounded; discard the excess rather than growing the
+		// buffer forever. The middleware checks overflow and responds 413.
+		b.overflow = true
+		return len(p), nil
+	}
+	return b.body.Write(p)
+}
+
+// apiMiddleware wraps an HTTP handler with conditional-request support via an
+// ETag (a SHA-256 summary of the response body) and transparent gzip encoding.
+// The response is fully buffered so its body can be hashed and, for clients
+// announcing gzip support, compressed. A matching If-None-Match header yields
+// a 304 Not Modified with no body.
+func apiMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Fast path: the full-databank GET (no page/category/q filters) is a
+		// large static response whose hash and gzip bytes are cached by mtime.
+		// Serving from the cache avoids re-buffering, re-hashing and re-gzip of
+		// the ~22 MB body on every request.
+		if r.Method == http.MethodGet && r.URL.Path == "/api/databank" &&
+			r.URL.Query().Get("page") == "" &&
+			r.URL.Query().Get("category") == "" &&
+			r.URL.Query().Get("q") == "" &&
+			databankCache.serve(w, r) {
+			return
+		}
+
+		rec := &bodyRecorder{capacity: maxBufferBytes}
+		next.ServeHTTP(rec, r)
+
+		if rec.overflow {
+			// The downstream response exceeded our buffering cap. Emitting a
+			// truncated or re-encoded body would corrupt the payload, so refuse
+			// the request explicitly rather than allocate unbounded memory.
+			http.Error(w, "response too large to buffer", http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		body := rec.body.Bytes()
+
+		// For non-2xx responses, bypass ETag generation, 304 checks and gzip:
+		// copy headers verbatim, write the status and the raw error body straight
+		// through so clients see exactly what the inner handler produced.
+		if rec.status != 0 && (rec.status < 200 || rec.status >= 300) {
+			for k, vs := range rec.header {
+				for _, v := range vs {
+					w.Header().Add(k, v)
+				}
+			}
+			w.WriteHeader(rec.status)
+			_, _ = w.Write(body)
+			return
+		}
+
+		sum := sha256.Sum256(body)
+		etag := `"` + hex.EncodeToString(sum[:]) + `"`
+
+		rec.header.Set("ETag", etag)
+		// Preserve any Cache-Control already set by the inner handler (e.g.
+		// "no-store" on /api/qr); only default to no-cache when none was set.
+		if rec.header.Get("Cache-Control") == "" {
+			rec.header.Set("Cache-Control", "no-cache")
+		}
+		rec.header.Set("Vary", "Accept-Encoding")
+
+		// The body is always re-emitted (possibly gzip-compressed) below, so any
+		// Content-Length the inner handler set is stale. Drop it and let
+		// net/http compute the correct length or use chunked transfer.
+		rec.header.Del("Content-Length")
+
+		for k, vs := range rec.header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+
+		useGzip := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") && len(body) > 0
+		if useGzip {
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+
+		w.WriteHeader(rec.status)
+
+		if useGzip {
+			gz := gzip.NewWriter(w)
+			_, _ = gz.Write(body)
+			_ = gz.Close()
+			return
+		}
+		_, _ = w.Write(body)
+	})
+}
+
 func main() {
 	store := newTicketStore(ticketsFile)
 
@@ -7241,6 +7682,7 @@ func main() {
 	http.HandleFunc("/api/databank/import", handleImportDatabank)
 
 	http.HandleFunc("/api/qr", handleQR)
+	http.HandleFunc("/api/domains", handleDomains)
 	http.HandleFunc("/api/branding", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -7343,5 +7785,30 @@ func main() {
 	url := "http://localhost:" + port
 	fmt.Println("Offline IT Troubleshooter running at", url)
 	go openBrowser(url)
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+
+	rootHandler := newRootHandler(http.DefaultServeMux)
+
+	log.Fatal(http.ListenAndServe(":"+port, rootHandler))
+}
+
+// newRootHandler routes every request through mux. API paths (/api/) are
+// further wrapped by apiMiddleware to add ETag/304 and transparent gzip,
+// except binary/streaming downloads (/api/download/) which bypass the buffering
+// middleware and stream straight to the client. Everything that is not an API
+// call is handed to the mux unchanged. Passing an explicit mux lets tests use
+// isolated instances instead of mutating http.DefaultServeMux.
+func newRootHandler(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/download/"):
+			// Binary/streaming downloads bypass the buffering middleware so they
+			// stream to the client in bounded memory and keep an accurate
+			// Content-Length instead of being buffered and possibly gzip'ed.
+			mux.ServeHTTP(w, r)
+		case strings.HasPrefix(r.URL.Path, "/api/"):
+			apiMiddleware(mux).ServeHTTP(w, r)
+		default:
+			mux.ServeHTTP(w, r)
+		}
+	})
 }

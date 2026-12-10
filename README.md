@@ -1,4 +1,4 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v20.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v21.0)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
@@ -7,7 +7,7 @@ Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080
 
 Core Capabilities
 
-• 5,000 Validated Enterprise Playbooks: Structured across L1 Helpdesk, L2 Systems & Network Admin, and L3 Principal Architect / SRE tiers covering Windows, Linux, Proxmox/VMware, Kubernetes, Networking/BGP/Firewalls, Active Directory, Cloud, Storage/SAN, Databases, macOS/MDM, VoIP/AV, Security/SOC, and Disaster Recovery.
+• 5,000 Validated Enterprise Playbooks across 152 Domains: Structured across L1 Helpdesk, L2 Systems & Network Admin, and L3 Principal Architect / SRE tiers covering Windows, Linux, Proxmox/VMware, Kubernetes, Networking/BGP/Firewalls, Active Directory, Cloud, Storage/SAN, Databases, macOS/MDM, VoIP/AV, Security/SOC, and Disaster Recovery.
 • CompTIA Tech+ 6-Step Enforcement: Every diagnostic session walks operators through:
 	1. Identify the Problem (intake checklist, recent changes, data backup verification)
 	2. Establish a Theory of Probable Cause (obvious-first checks)
@@ -58,6 +58,14 @@ ORG_TAGLINE
 1. Click Download Windows .exe in the web UI toolbar (or download from http://<SERVER_IP>:8080/api/download/windows-exe).
 2. Copy IT_Troubleshooter_Portable.exe onto a USB stick or offline laptop.
 3. Double-click IT_Troubleshooter_Portable.exe—it automatically starts a local server on http://127.0.0.1:8080 and opens your browser with all 5,000 playbooks ready offline.
+
+REST API (v21.0)
+
+The v21.0 release adds server-side filtering, pagination, domain statistics, and conditional/compressed responses.
+
+* GET /api/databank?category=&q=&page= — Full playbook encyclopedia as a JSON array (omit all params for the full 5,000). `category` filters by domain, `q` does free-text search (symptom, category, id, keywords, tags, commands, expected_output), and `page` returns 60 trees (1-based; out-of-range pages yield `[]`). Responses include `X-Total-Count` and `X-Total-Pages` describing the filtered result set, plus `ETag` / `Vary: Accept-Encoding` and transparent `Content-Encoding: gzip` when requested.
+* GET /api/domains — The 152 distinct playbook domains with playbook counts per domain, sorted by name (`[{"name":"...","count":50}, ...]`). Served with `ETag` and gzip support; a matching `If-None-Match` returns `304 Not Modified`.
+* ETag / Gzip — All API responses carry an `ETag` (SHA-256 of the body). With `Accept-Encoding: gzip` the body is served `Content-Encoding: gzip`; a matching `If-None-Match` gets `304 Not Modified`.
 
 Operator How-To Guide
 
