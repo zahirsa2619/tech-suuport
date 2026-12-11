@@ -31,7 +31,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v23.0"
+const APP_VERSION = "v24.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -1163,12 +1163,15 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 	// re-unmarshal of databank.json on every request.
 	cached, ok := databankCache.treesNow(r)
 	if !ok {
-		data, err := os.ReadFile(databankFile)
-		if err != nil {
-			http.Error(w, "databank.json not found", http.StatusInternalServerError)
-			return
-		}
 		var trees []Tree
+		var data []byte
+		if read, err := os.ReadFile(databankFile); err == nil {
+			data = read
+		} else {
+			// No databank.json on disk (fresh install, binary-only packaging):
+			// serve the embedded default snapshot so the Triage UI still loads.
+			data = embeddedDatabank
+		}
 		if json.Unmarshal(data, &trees) != nil {
 			// not JSON-structured for normalisation: serve verbatim (pagination
 			// and filtering unsupported for non-structured payloads)
@@ -1244,7 +1247,21 @@ func filterDatabank(trees []Tree, r *http.Request) []Tree {
 	severity := strings.TrimSpace(r.URL.Query().Get("severity"))
 	os := strings.TrimSpace(r.URL.Query().Get("os"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if category == "" && severity == "" && os == "" && q == "" {
+	// The Triage grid's "★ Bookmarked" filter sends the client's bookmarked IDs
+	// as a comma-separated list so the server can filter before pagination,
+	// keeping the bookmark set page-aware instead of being limited to the
+	// currently displayed page.
+	var bookmarkSet map[string]bool
+	if bm := strings.TrimSpace(r.URL.Query().Get("bookmarks")); bm != "" {
+		bookmarkSet = make(map[string]bool)
+		for _, id := range strings.Split(bm, ",") {
+			id = strings.TrimSpace(id)
+			if id != "" {
+				bookmarkSet[id] = true
+			}
+		}
+	}
+	if category == "" && severity == "" && os == "" && q == "" && len(bookmarkSet) == 0 {
 		return trees
 	}
 	category = strings.ToLower(category)
@@ -1264,6 +1281,9 @@ func filterDatabank(trees []Tree, r *http.Request) []Tree {
 			continue
 		}
 		if q != "" && !treeMatches(t, q) {
+			continue
+		}
+		if bookmarkSet != nil && !bookmarkSet[t.ID] {
 			continue
 		}
 		keep = append(keep, t)
@@ -3319,6 +3339,23 @@ const htmlUI = `<!DOCTYPE html>
   .pag-btn:disabled { opacity:0.4; cursor:not-allowed; }
   .pag-info { color:#94a3b8; font-size:0.82rem; font-variant-numeric:tabular-nums; }
 
+  /* --- Bookmarks (v24.0) --- */
+  .star-btn { background:none; border:none; cursor:pointer; font-size:1.05rem; line-height:1; color:#64748b; padding:2px 4px; transition:color .15s ease, transform .15s ease; }
+  .star-btn.booked { color:#f5b301; }
+  .star-btn:hover { transform:scale(1.18); color:#fbbf24; }
+  .card-star { position:relative; float:right; margin:-2px -4px 0 6px; }
+  .bm-pill { display:inline-flex; align-items:center; gap:6px; background:rgba(245,179,1,0.12); color:#f5b301; border:1px solid rgba(245,179,1,0.35); border-radius:8px; padding:0.35rem 0.8rem; font-size:0.78rem; cursor:pointer; }
+  .bm-pill:hover { background:rgba(245,179,1,0.2); }
+  .bm-pill.active { background:#f5b301; color:#1e1b07; border-color:#f5b301; }
+  .bm-pill .bm-count { font-weight:800; }
+  html[data-theme="light"] .star-btn { color:#94a3b8; }
+  /* --- Keyboard shortcuts cheat-sheet overlay (v24.0) --- */
+  .kbd { display:inline-block; min-width:1.4rem; text-align:center; padding:0.1rem 0.4rem; margin:0 0.1rem; background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.14); border-bottom-width:2px; border-radius:6px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:0.74rem; }
+  .cheat-overlay .modal h3 { margin-top:0; }
+  .cheat-grid { display:grid; grid-template-columns:auto 1fr; gap:0.55rem 1.1rem; align-items:center; margin:0.4rem 0 0.6rem; }
+  .cheat-grid .item { display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap; }
+  .cheat-grid .desc { color:#cbd5e1; font-size:0.86rem; }
+
   /* --- Active session header toolbar (wsShell) --- */
   .ws-topbar { display:flex; align-items:center; gap:8px; margin-bottom:0.9rem; padding:0.5rem 0.9rem; background:#111a2e; border:1px solid #24344d; border-radius:10px; flex-wrap:wrap; }
   .ws-topbar .label { color:#94a3b8; font-size:0.82rem; font-weight:bold; text-transform:uppercase; letter-spacing:0.05em; }
@@ -3787,6 +3824,18 @@ let activeSupportLevel = 'All';
 let activeOSFamily = 'All';
 let treeViewMode = 'grid'; // 'grid' = flat cards, 'os' = OS-Family grouped tree view
 let homeQuery = '';
+// Bookmarks (v24.0): ids of playbooks starred for quick access, persisted to
+// localStorage so they survive reloads. bookmarksOnly filters the triage grid
+// to just the bookmarked set.
+function loadBookmarks() {
+  try { const v = JSON.parse(localStorage.getItem('it_troubleshooter_bookmarks') || '[]'); return Array.isArray(v) ? v : []; }
+  catch (e) { return []; }
+}
+function persistBookmarks() {
+  try { localStorage.setItem('it_troubleshooter_bookmarks', JSON.stringify(bookmarks)); } catch (e) {}
+}
+let bookmarks = loadBookmarks();
+let bookmarksOnly = false;
 // Server-side search + pagination state for the home/triage grid (v21.0 API).
 let homePage = 1;          // current page of the server-paginated result set
 let homeTotal = 0;         // X-Total-Count from /api/databank
@@ -4421,9 +4470,12 @@ function renderHomeGrid() {
     '<button class="grid-tab' + (treeViewMode === 'grid' ? ' active' : '') + '" onclick="treeViewMode=\'grid\';renderHomeGrid()">&#9874; Grid View</button>' +
     '<button class="grid-tab' + (treeViewMode === 'os' ? ' active' : '') + '" onclick="treeViewMode=\'os\';renderHomeGrid()">&#128187; OS-Level Tree View</button>' +
     '<span class="grid-count">' + homeTotal + ' playbook' + (homeTotal === 1 ? '' : 's') + '</span>' +
+    bookmarkPillHtml() +
     '<span class="grid-export">' +
     '<button class="gi-btn" title="Export the current filtered playbook set as JSON" onclick="exportFiltered(\'json\')">&#11015; JSON</button>' +
     '<button class="gi-btn" title="Export the current filtered playbook set as a Markdown runbook" onclick="exportFiltered(\'md\')">&#11015; Runbook (MD)</button>' +
+    '<button class="gi-btn" title="Export bookmarked playbooks as JSON" onclick="exportBookmarks(\'json\')">&#9733; Bookmarks JSON</button>' +
+    '<button class="gi-btn" title="Export bookmarked playbooks as Markdown" onclick="exportBookmarks(\'md\')">&#9733; Bookmarks MD</button>' +
     '</span>' +
     '</div>';
 
@@ -4455,6 +4507,7 @@ function renderHomeGrid() {
                      '<div class="tc-footer">' +
                      '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
                      '<span style="display:flex;gap:0.3rem">' +
+                     bookmarkStarHtml(t.id, { onCard: true }) +
                      '<button class="gi-btn" title="Offline Field Dispatch Worksheet" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
                      '<button class="gi-btn" title="Step-by-step SOP / print view" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">&#128424; SOP</button>' +
                      '</span></div></div>';
@@ -4478,6 +4531,7 @@ function renderHomeGrid() {
               '<div class="tc-footer">' +
               '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
               '<span style="display:flex;gap:0.3rem">' +
+              bookmarkStarHtml(t.id, { onCard: true }) +
               '<button class="gi-btn" title="Offline Field Dispatch Worksheet" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
               '<button class="gi-btn" title="Step-by-step SOP / print view" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">&#128424; SOP</button>' +
               '</span>' +
@@ -4587,6 +4641,10 @@ function runHomeQuery() {
   if (activeCategory && activeCategory !== 'All') params.set('category', activeCategory);
   const qTrim = (homeQuery || '').trim();
   if (qTrim) params.set('q', qTrim);
+  // When the "★ Bookmarked" filter is on, hand the client's bookmarked IDs to
+  // the server so pagination stays page-aware (filtering before pagination),
+  // rather than only hiding cards on the currently loaded page.
+  if (bookmarksOnly && bookmarks.length) params.set('bookmarks', bookmarks.join(','));
 
   fetch('/api/databank?' + params.toString(), { signal: ac.signal })
     .then(function (r) {
@@ -4650,6 +4708,136 @@ function renderPagination() {
   html += '<button class="pag-btn" ' + (nextDisabled ? 'disabled' : '') + ' onclick="if(!this.disabled){homePage++;loadHomePage(true)}">Next &#9654;</button>';
   html += '</div>';
   return html;
+}
+
+/* ---------------- Bookmarks (v24.0) ---------------- */
+function isBookmarked(id) {
+  return bookmarks.indexOf(id) >= 0;
+}
+function bookmarkCount() {
+  return bookmarks.length;
+}
+// Flips a playbook's bookmark state, persists it, and refreshes any visible
+// grid + the Bookmarks pill count. Called from card stars and the session view.
+function toggleBookmark(id) {
+  const i = bookmarks.indexOf(id);
+  if (i >= 0) bookmarks.splice(i, 1);
+  else bookmarks.push(id);
+  persistBookmarks();
+  if (bookmarksOnly) { runHomeQuery(); } else { renderHomeGrid(); }
+  updateBookmarkPill();
+  const btns = document.querySelectorAll('.star-btn[data-id="' + esc(id).replace(/"/g, '&quot;') + '"]');
+  btns.forEach(b => { b.classList.toggle('booked', isBookmarked(id)); b.querySelector('.star-glyph').textContent = isBookmarked(id) ? '\u2605' : '\u2606'; });
+  toast(isBookmarked(id) ? 'Bookmarked ' + id : 'Removed bookmark ' + id);
+  return false;
+}
+// Star toggle button markup for a playbook card / session header.
+function bookmarkStarHtml(id, opts) {
+  opts = opts || {};
+  const on = isBookmarked(id);
+  const cls = 'star-btn' + (on ? ' booked' : '');
+  const html = '<button class="' + cls + (opts.onCard ? ' card-star' : '') + '" data-id="' + esc(id) + '" title="' + (on ? 'Remove bookmark' : 'Bookmark this playbook') + '" onclick="event.stopPropagation();toggleBookmark(\'' + escJs(id) + '\')">' +
+               '<span class="star-glyph">' + (on ? '\u2605' : '\u2606') + '</span></button>';
+  return html;
+}
+function updateBookmarkPill() {
+  const pill = document.getElementById('bm-pill');
+  if (!pill) return;
+  const cnt = pill.querySelector('.bm-count');
+  if (cnt) cnt.textContent = String(bookmarkCount());
+  pill.classList.toggle('active', bookmarksOnly);
+}
+// The "Bookmarks (N)" pill placed in the grid-tabs toolbar. Toggling it re-runs
+// the server query with the bookmarks filter (before pagination), so the shown
+// cards and pager stay in sync across pages.
+function bookmarkPillHtml() {
+  return '<button id="bm-pill" class="bm-pill' + (bookmarksOnly ? ' active' : '') + '" title="Show / hide bookmarked playbooks" onclick="bookmarksOnly=!bookmarksOnly;updateBookmarkPill();runHomeQuery()">\u2605 Bookmarked <span class="bm-count">' + bookmarkCount() + '</span></button>';
+}
+// Export all bookmarked playbooks. Fetches the full matching set from /api/databank
+// (no page), so the export includes every bookmarked runbook. Mirrors exportFiltered.
+function exportBookmarks(kind) {
+  if (!bookmarks.length) { toast('No bookmarks to export yet. Star a playbook first.', true); return; }
+  fetch('/api/databank')
+    .then(function (r) { return r.json(); })
+    .then(function (trees) {
+      const all = Array.isArray(trees) ? trees : [];
+      const arr = all.filter(t => isBookmarked(t.id));
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const base = 'bookmarks_' + stamp;
+      if (kind === 'json') {
+        downloadBlob(JSON.stringify(arr, null, 2), base + '.json', 'application/json');
+        return;
+      }
+      downloadBlob(exportRunbookMarkdown(arr, {
+        title: '# Bookmarked Troubleshooting Playbooks',
+        countLabel: 'Bookmarked playbooks: ' + arr.length,
+        hideFilters: true
+      }), base + '.md', 'text/markdown');
+    })
+    .catch(function () { toast('Failed to load playbook data for export.', true); });
+}
+
+// Keyboard shortcuts cheat-sheet overlay (v24.0). Rendered into a generic
+// .overlay/.modal so it reuses the existing modal chrome and close patterns.
+// Remembers what was on screen when the cheat-sheet overlay opened so closing
+// always returns the user to it — either the home grid or an in-progress
+// session — without discarding session state.
+let _cheatRestore = null;
+function openCheatSheet() {
+  const pill = document.querySelector('.ver-pill');
+  const vr = pill ? pill.textContent || '' : '';
+  const k = function (s) { return '<span class="kbd">' + s + '</span>'; };
+  const item = function (keys, desc) { return '<div class="item">' + keys + '</div><div class="desc">' + desc + '</div>'; };
+  const got = document.getElementById('app');
+  if (!got) return;
+  if (currentTree) {
+    _cheatRestore = { mode: 'session', treeId: currentTree.id, nodeKey: currentNodeKey || null,
+      navLen: navStack.length, auditLen: auditLog.length, collectedLen: collectedCommands.length,
+      visited: visitedEscalation };
+  } else {
+    _cheatRestore = { mode: 'home', q: homeQuery };
+  }
+  got.innerHTML =
+    '<div class="overlay cheat-overlay" id="cheat-overlay" onclick="if(event.target===this)closeCheatSheet()">' +
+    '<div class="modal" onclick="event.stopPropagation()">' +
+    '<h3>&#8984; Keyboard Shortcuts <span class="muted">' + esc('· ' + vr) + '</span></h3>' +
+    '<p class="muted">Shortcuts are ignored while you type in a search box or text area.</p>' +
+    '<div class="cheat-grid">' +
+    item(k('/'), 'Focus the playbook search box (or open the Command Palette from other views).') +
+    item(k('Esc'), 'Clear / close search, cheat-sheet, palette, or active drawer.') +
+    item(k('&#8592; Left'), 'Previous page of playbook results.') +
+    item(k('Right &#8594;'), 'Next page of playbook results.') +
+    item(k('b'), 'Toggle the "Bookmarked" filter on the playbook grid.') +
+    item(k('?') + ' <span class="muted">(Shift + /)</span>', 'Open this keyboard shortcuts help.') +
+    item(k('y') + ' <span class="muted">/</span> ' + k('n'), 'Answer Yes / No on a live decision node.') +
+    item(k('1') + k('2') + k('3') + k('4'), 'Pick the matching choice on a multi-option node.') +
+    item(k('u'), 'Step back to the previous decision node.') +
+    item(k('Ctrl/⌘') + ' ' + k('k'), 'Open the command palette.') +
+    '</div>' +
+    '<div class="row">' +
+    '<button class="btn-next" onclick="closeCheatSheet()">Got it</button> ' +
+    '<button class="btn-reset" onclick="closeCheatSheet()">Close</button>' +
+    '</div>' +
+    '</div></div>';
+}
+function closeCheatSheet() {
+  const ov = document.getElementById('cheat-overlay');
+  if (ov && ov.parentNode === document.getElementById('app')) {
+    const s = _cheatRestore;
+    _cheatRestore = null;
+    // Return to the exact view that was showing when the cheat sheet opened:
+    // an in-progress session is re-rendered in place (state preserved) rather
+    // than being lost to the triage grid, and the home grid keeps its query.
+    if (s && s.mode === 'session' && currentTree) {
+      auditLog.length = Math.min(auditLog.length, s.auditLen || 0);
+      navStack.length = Math.min(navStack.length, s.navLen || 0);
+      collectedCommands.length = Math.min(collectedCommands.length, s.collectedLen || 0);
+      visitedEscalation = s.visited;
+      if (s.nodeKey) goToNode(s.nodeKey, true); else startTree(s.treeId);
+    } else {
+      renderHome(s && s.mode === 'home' ? s.q : (homeQuery !== undefined ? homeQuery : ''));
+    }
+  }
 }
 
 // Returns the set of widgets shown in the triage right-hand rail.
@@ -4787,7 +4975,8 @@ function wsShell(auditHtml) {
   const auditSnippet = '<pre class="audit">' + esc(auditHtml ? auditHtml.join('\n') : 'No actions yet.') + '</pre>';
   const treeIdHtml = currentTree ? esc(currentTree.id) : '';
   const headBtns = currentTree
-    ? '<button class="btn-small btn-reset" data-id="' + treeIdHtml + '" onclick="renderFieldWorksheet(this.dataset.id)">&#128203; Print Field Worksheet</button>' +
+    ? bookmarkStarHtml(currentTree.id) +
+      '<button class="btn-small btn-reset" data-id="' + treeIdHtml + '" onclick="renderFieldWorksheet(this.dataset.id)">&#128203; Print Field Worksheet</button>' +
       '<button class="btn-small btn-reset" data-id="' + treeIdHtml + '" onclick="renderFieldRepairForm(this.dataset.id)">&#128736;&#65039; Log Field Repair</button>'
     : '';
   return '<div class="workspace">' +
@@ -5035,21 +5224,26 @@ function exportFiltered(kind) {
 }
 
 // Builds a Markdown runbook from the given list of playbook trees: a title block
-// listing the export filters, then a Runbook section per playbook summarizing
-// category, severity, OS family, intake steps and the decision tree commands.
-function exportRunbookMarkdown(trees) {
+// (defaulting to the current export filters), then a Runbook section per
+// playbook summarizing category, severity, OS family, intake steps and the
+// decision tree commands. opts may override the title / footer count label so
+// other exporters (e.g. bookmarks) can reuse the same per-playbook rendering.
+function exportRunbookMarkdown(trees, opts) {
   const L = [];
   const BT = String.fromCharCode(96);
   const FENCE = BT + BT + BT;
   const INL = function (s) { return BT + s + BT; };
-  L.push('# Troubleshooting Runbook');
+  L.push((opts && opts.title) || '# Troubleshooting Runbook');
   L.push('');
   L.push('Generated: ' + new Date().toISOString());
-  L.push('Playbooks: ' + trees.length);
-  if (activeCategory && activeCategory !== 'All') L.push('Category: ' + activeCategory);
-  if (activeSeverity && activeSeverity !== 'All') L.push('Severity: ' + activeSeverity);
-  if (activeOSFamily && activeOSFamily !== 'All') L.push('OS family: ' + activeOSFamily);
-  if ((homeQuery || '').trim()) L.push('Query: ' + homeQuery.trim());
+  L.push((opts && opts.countLabel) || 'Playbooks: ' + trees.length);
+  if (!opts || !opts.hideFilters) {
+    if (activeCategory && activeCategory !== 'All') L.push('Category: ' + activeCategory);
+    if (activeSeverity && activeSeverity !== 'All') L.push('Severity: ' + activeSeverity);
+    if (activeOSFamily && activeOSFamily !== 'All') L.push('OS family: ' + activeOSFamily);
+    if ((homeQuery || '').trim()) L.push('Query: ' + homeQuery.trim());
+  }
+  if (opts && opts.headerLines) { opts.headerLines.forEach(function (h) { L.push(h); }); }
   L.push('---');
   trees.sort(function (a, b) { return (a.category || '').localeCompare(b.category || '') || a.id.localeCompare(b.id); });
   trees.forEach(function (t) {
@@ -7733,8 +7927,50 @@ showTab('wallboard');
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
     if (e.key === 'k' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); openPalette(); return; }
-    if (e.key === 'Escape'){ if (palOverlay && palOverlay.style.display === 'flex') closePalette(); if (drawer && drawer.classList.contains('open')) closeDrawer(); return; }
+    if (e.key === 'Escape'){
+      if (typeof closeCheatSheet === 'function') closeCheatSheet();
+      if (palOverlay && palOverlay.style.display === 'flex') closePalette();
+      if (drawer && drawer.classList.contains('open')) closeDrawer();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) e.target.blur();
+      return;
+    }
     if (typing) return;
+    // v24.0 shortcuts (ignored while typing in a field, beside Esc above)
+    if (e.key === '/'){
+      e.preventDefault();
+      const si = document.getElementById('tri-search');
+      if (si){ si.focus(); si.select(); }
+      else if (typeof openPalette === 'function') openPalette();
+      return;
+    }
+    if (e.key === 'b' || e.key === 'B'){
+      bookmarksOnly = !bookmarksOnly;
+      // Re-query the server with the bookmarks filter so pagination stays
+      // page-aware (same path as the Bookmarks pill toggle).
+      if (typeof runHomeQuery === 'function') runHomeQuery(); else if (typeof renderHomeGrid === 'function') renderHomeGrid();
+      updateBookmarkPill();
+      toast(bookmarksOnly ? 'Showing only bookmarked playbooks' : 'Showing all playbooks');
+      return;
+    }
+    if (e.key === '?'){
+      e.preventDefault();
+      openCheatSheet();
+      return;
+    }
+    if (e.key === 'ArrowLeft'){
+      if (document.getElementById('center-grid') && typeof homePage !== 'undefined' && homePage > 1){
+        homePage--; loadHomePage(true);
+      }
+      e.preventDefault();
+      return;
+    }
+    if (e.key === 'ArrowRight'){
+      if (document.getElementById('center-grid') && typeof homePage !== 'undefined' && homePage < homePages){
+        homePage++; loadHomePage(true);
+      }
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'y' || e.key === 'Y'){
       if (typeof currentTree !== 'undefined' && currentTree && currentNodeKey && document.querySelector('.btn-yes')) {
         document.querySelector('.btn-yes').click();

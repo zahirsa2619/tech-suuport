@@ -1,0 +1,25 @@
+services:
+  troubleshooter:
+    image: troubleshooter:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    environment:
+      - PORT=8080
+      # Required: set a strong admin PIN in .env (compose refuses to start
+      # otherwise). Do not rely on the built-in default 1234 on a LAN port.
+      - ADMIN_PIN=${ADMIN_PIN:?Set ADMIN_PIN in .env to a strong non-default value}
+      - ORG_NAME=${ORG_NAME:-IT Operations Command Center}
+      - ORG_TAGLINE=${ORG_TAGLINE:-CompTIA Tech+ 6-Step Diagnostic Engine}
+    # The app embeds databank.json (served as a fallback when no databank.json
+    # is present), so the image runs without a seed file. A named volume persists
+    # tickets.json and backups/ across container restarts; without it, ticket
+    # records are lost whenever the container is recreated.
+    volumes:
+      - troubleshooter-data:/app
+
+volumes:
+  troubleshooter-data:

@@ -1,0 +1,23 @@
+{
+  "version": "24.0",
+  "description": "Offline IT Operations Command Center (triage, field dispatch, ticketing)",
+  "homepage": "https://github.com/zahirsa2619/tech-suuport",
+  "aliases": [
+    "it-troubleshooter"
+  ],
+  "url": "https://github.com/zahirsa2619/tech-suuport/releases/download/v$version/IT_Troubleshooter_Portable.exe",
+  "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "bin": "IT_Troubleshooter_Portable.exe",
+  "shortcuts": [
+    [
+      "IT_Troubleshooter_Portable.exe",
+      "IT Troubleshooter"
+    ]
+  ],
+  "checkver": {
+    "github": "https://github.com/zahirsa2619/tech-suuport"
+  },
+  "autoupdate": {
+    "url": "https://github.com/zahirsa2619/tech-suuport/releases/download/v$version/IT_Troubleshooter_Portable.exe"
+  }
+}

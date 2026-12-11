@@ -109,10 +109,28 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -ldflags="-s -w" -o IT_Troubleshooter_Portable.exe .
 
+      # Replace the zeroed sha256 placeholders in the Homebrew / Scoop manifests
+      # with the real hashes of the just-built release assets, so the manifests
+      # attached to this release are install-ready. The in-repo copies stay
+      # templated (hashes of future releases are unknown at commit time).
+      - name: Compute release checksums
+        id: sums
+        run: |
+          echo "linux=$(sha256sum IT_Troubleshooter | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "windows=$(sha256sum IT_Troubleshooter_Portable.exe | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp real checksums into release manifests
+        run: |
+          ZERO="0000000000000000000000000000000000000000000000000000000000000000"
+          sed "s/$ZERO/${{ steps.sums.outputs.linux }}/g" packaging/homebrew/it-troubleshooter.rb > it-troubleshooter.rb
+          sed "s/$ZERO/${{ steps.sums.outputs.windows }}/g" packaging/scoop/it-troubleshooter.json > it-troubleshooter.json
+
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
             IT_Troubleshooter
             IT_Troubleshooter_Portable.exe
+            it-troubleshooter.rb
+            it-troubleshooter.json
           generate_release_notes: true

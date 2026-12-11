@@ -1,0 +1,65 @@
+# Offline IT Operations Command Center — hardened systemd unit.
+#
+# Install:
+#   sudo cp deploy/it-troubleshooter.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now it-troubleshooter.service
+#
+# The app reads/writes tickets.json and databank.json relative to its working
+# directory, so ExecStart runs with WorkingDirectory set to a writable
+# StateDirectory (/var/lib/it-troubleshooter). ProtectSystem=strict keeps the
+# rest of the filesystem read-only while ReadWritePaths re-opens just that dir.
+#
+# exec path:
+#   sudo install -Dm0755 IT_Troubleshooter /opt/it-troubleshooter/IT_Troubleshooter
+
+[Unit]
+Description=Offline IT Operations Command Center
+Documentation=https://github.com/zahirsa2619/tech-suuport
+After=network.target
+
+[Service]
+Type=simple
+
+User=troubleshooter
+Group=troubleshooter
+
+# Binary location from the packaged install. Adjust ExecStart to your copy.
+ExecStart=/opt/it-troubleshooter/IT_Troubleshooter
+
+# Auto-create /var/lib/it-troubleshooter (writable by the service user) and
+# use it as the working directory where tickets.json / databank.json live.
+StateDirectory=it-troubleshooter
+WorkingDirectory=/var/lib/it-troubleshooter
+
+Restart=on-failure
+RestartSec=3
+
+# --- Environment ---
+# Credentials live in /etc/it-troubleshooter.env (mode 0600, root-owned).
+# Copy deploy/it-troubleshooter.env and set a strong ADMIN_PIN there. The env
+# file template ships with a blank ADMIN_PIN that systemd will reject (a
+# missing var), so the service refuses to start until you set one.
+EnvironmentFile=/etc/it-troubleshooter.env
+Environment="PORT=8080"
+Environment="ORG_NAME=ZAHIR IT Support Centre"
+Environment="ORG_TAGLINE=CompTIA Tech+ 6-Step Diagnostic Engine"
+
+# --- Hardening ---
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/it-troubleshooter
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

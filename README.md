@@ -1,11 +1,13 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v23.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v24.0)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
 A fast, zero-dependency, 100% offline IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
 Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 10,000 validated L1, L2, and L3 playbooks baked directly into the binary.
 
-**v23.0** doubles the on-disk playbook library from 5,000 to 10,000 (5,000 structurally-valid companion playbooks generated from the original trees by `build_playbooks.py` and embedded via `databank.json`), and adds two new server-side databank filters — `?severity=` (e.g. `P1`) and `?os=` (e.g. `windows`) — alongside the existing `?category=`/`?q=` filters. The Triage UI gains one-click terminal command copy, one-click JSON / Markdown runbook export of the current filtered set, and a 3-tier filter bar (Category / Severity / OS Family). Release binaries are now produced automatically: pushing a `v*` tag triggers the GitHub Actions `release` job, which cross-compiles and uploads both `IT_Troubleshooter` and `IT_Troubleshooter_Portable.exe` as release assets.
+**v24.0** adds **Bookmarks & Favorites** and **Keyboard Shortcuts** to the Triage UI, plus official **packaging** for Docker (multi-stage image + `docker-compose`), a hardened systemd unit, and a Homebrew formula / Scoop manifest for the release binary. Bookmarks lets an operator star any playbook card (★ / ☆, persisted locally in the browser) and instantly filter the grid to just favorited playbooks, or export the favorited set as JSON or Markdown. New keyboard shortcuts — `/` to focus search, `Esc` to clear/close, `←`/`→` to page results, `b` to toggle bookmarks, and `?` to open a cheat-sheet — sit alongside the existing `Ctrl/⌘+K`, `Y`/`N`, `1–4`, and `U` shortcuts, and are ignored while typing in a field.
+
+**v23.0** doubled the on-disk playbook library from 5,000 to 10,000 (5,000 structurally-valid companion playbooks generated from the original trees by `build_playbooks.py` and embedded via `databank.json`), and added two new server-side databank filters — `?severity=` (e.g. `P1`) and `?os=` (e.g. `windows`) — alongside the existing `?category=`/`?q=` filters. The Triage UI gained one-click terminal command copy, one-click JSON / Markdown runbook export of the current filtered set, and a 3-tier filter bar (Category / Severity / OS Family). Release binaries are produced automatically: pushing a `v*` tag triggers the GitHub Actions `release` job, which cross-compiles and uploads both `IT_Troubleshooter` and `IT_Troubleshooter_Portable.exe` as release assets.
 
 Core Capabilities
 
@@ -24,6 +26,9 @@ Core Capabilities
 • Pure Go Single-File Portability: Compiles to a single ~51 MB standalone Linux binary and a standalone Windows .exe (//go:embed databank.json) requiring zero external runtimes, databases, or internet access.
 • Server-Driven Triage UI: The home grid renders playbooks directly from `/api/databank` using 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page) with a "Searching…" status indicator. v23.0 adds a 3-tier Filter bar (Category / Severity / OS Family) so operators can narrow by `severity` (P1–P4) and OS family (`os`). Category, severity, OS, paging, and search are all served server-side.
 • One-Click Command Copy + Runbook Export: Every terminal command block is copied to the clipboard with a single click. The grid's one-click `JSON` and `Runbook (MD)` buttons export the current filtered playbook set (full match set, not just the visible page) as downloadable JSON or a formatted Markdown runbook with intake steps, common diagnostics, and the full decision tree.
+• Bookmarks & Favorites (v24.0): Star (★) any playbook card or open session to save it as a favorite, stored locally in the browser (`it_troubleshooter_bookmarks`). Toggle the `★ Bookmarked (N)` pill to filter the grid to favorites only, or export the favorited set as `Bookmarks JSON` / `Bookmarks MD` from the grid toolbar.
+• Keyboard Shortcuts (v24.0): `/` focuses the search box (opens the Command Palette from other views), `Esc` clears/closes, `←`/`→` page through results, `b` toggles the bookmarks filter, and `?` opens an on-screen cheat-sheet — all alongside the existing `Ctrl/⌘+K`, `Y`/`N`, `1–4`, and `U` session shortcuts. Shortcuts are ignored while you type in any field.
+• Multiple Packaging Options (v24.0): `Dockerfile` (multi-stage, non-root, hardened) with `docker-compose.yml`, a hardened systemd unit in `deploy/`, a Homebrew formula for linuxbrew (`packaging/homebrew/`), and a Scoop manifest for Windows (`packaging/scoop/`).
 • GitHub Actions CI + Automated Tag Releases: `.github/workflows/ci.yml` lints (gofmt + go vet), runs the race-detector test suite (`go test -race -count=1`), and asserts cross-platform builds on every push to `main` and on pull requests. Pushing a `v*` tag additionally triggers the `release` job, which cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets with generated release notes.
 
 Quick Start & Deployment
@@ -58,15 +63,30 @@ ORG_TAGLINE
 	CompTIA Tech+ 6-Step Diagnostic Engine	Subtitle displayed across reports and headers
 
 
+2b. Docker (containerized deployment, v24.0)
+
+```bash
+# Build the multi-stage image and run with docker compose (port 8080)
+docker compose up -d --build
+
+# ... or build + run with plain docker
+docker build -t it-troubleshooter .
+docker run -d --name it-troubleshooter -p 8080:8080 --restart unless-stopped it-troubleshooter
+
+# Health check hits the /api/domains endpoint
+curl -s http://127.0.0.1:8080/api/domains | head -c 200
+```
+The image runs as the unprivileged `troubleshooter` user, serves the embedded 10,000-playbook databank, and exposes a `HEALTHCHECK` against `/api/domains`. The release binaries are also distributable via Homebrew (linuxbrew) via `packaging/homebrew/it-troubleshooter.rb` and via Scoop on Windows via `packaging/scoop/it-troubleshooter.json`.
+
 3. Field Engineer Portable Mode (Windows USB)
 
 1. Click Download Windows .exe in the web UI toolbar (or download from http://<SERVER_IP>:8080/api/download/windows-exe).
 2. Copy IT_Troubleshooter_Portable.exe onto a USB stick or offline laptop.
 3. Double-click IT_Troubleshooter_Portable.exe—it automatically starts a local server on http://127.0.0.1:8080 and opens your browser with all 10,000 playbooks ready offline.
 
-REST API (v23.0)
+REST API (v24.0)
 
-The v23.0 release adds `severity` and `os` server-side filters to the databank API (powering the new Filter bar and the one-click JSON / Markdown export), on top of the v22.0 server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls).
+The v24.0 release keeps the v23.0 API surface (`severity` and `os` server-side filters, plus the v22.0 server-driven Triage UI with 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls) unchanged and fully backward compatible. Bookmarks and favorites are stored entirely in the browser (`localStorage`), so no API changes were required.
 
 * GET /api/databank?category=&severity=&os=&q=&page= — Full playbook encyclopedia as a JSON array (omit all params for the full 10,000). `category` filters by domain (case-insensitive exact match); `severity` filters by serverity prefix (e.g. `P1` matches `P1-Critical`); `os` filters by OS-family substring (e.g. `windows`, `linux`); `q` does free-text search (symptom, category, id, keywords, tags, commands, expected_output); and `page` returns 60 trees (1-based; out-of-range pages yield `[]`, with `PAGE_SIZE = 60` spanning 167 pages for the full library). Responses include `X-Total-Count` and `X-Total-Pages` describing the filtered result set, plus `ETag` / `Vary: Accept-Encoding` and transparent `Content-Encoding: gzip` when requested.
 * GET /api/domains — The 152 distinct playbook domains with playbook counts per domain, sorted by name (`[{"name":"...","count":50}, ...]`). Served with `ETag` and gzip support; a matching `If-None-Match` returns `304 Not Modified`.
@@ -79,6 +99,7 @@ Operator How-To Guide
 
 • Return Home Anytime: Click the Organization Logo / Brand in the top-left corner from any screen to jump back to the 3-Column NOC Wallboard (#/wallboard).
 • Spotlight Command Palette (Ctrl + K): Press Ctrl + K (or Cmd + K) from anywhere in the app to search across all 10,000 playbooks, resume parked jobs, or jump to tools using arrow keys + Enter.
+• Keyboard Shortcuts (v24.0): Use `/` to jump into search (or open the palette from other views), `Esc` to clear/close, `←`/`→` to page the grid, `b` to toggle the bookmarks filter, and `?` (`Shift + /`) to view a full on-screen cheat-sheet.
 • Theme Switcher: Click the Sun / Moon icon in the top-right header to toggle between Midnight NOC (dark wallboard) and Daylight Operations (light mode).
 • Select Operator Profile: Choose your technician name in the operator selector bar so all completed tickets and leaderboard stats are credited automatically.
 
@@ -109,6 +130,8 @@ Operator How-To Guide
 • One-Click Copy: Click the copy icon on any terminal command block to copy it to the clipboard in a single click—no selection needed.
 • Export Current Filtered Set: Click the JSON or Runbook (MD) button above the grid to download the full set of playbooks matching the current filters (not just the visible page). The Markdown runbook includes each playbook's category, severity, OS family, support level, intake steps, common diagnostics, and the complete decision tree.
 • Debounced Live Search: Type in the search box to instantly filter by symptom, category, id, keywords, tags, commands, or expected output.
+• Bookmarks & Favorites (v24.0): Click the ★ on any playbook card (or while running a session) to save it as a favorite; it persists per-browser via localStorage. Use the `★ Bookmarked (N)` pill in the grid toolbar to show only favorites, and the `Bookmarks JSON` / `Bookmarks MD` buttons to export the favorited runbook set.
+• Keyboard Shortcuts (v24.0): Press `/` to jump into the search box, `Esc` to clear/close, `←`/`→` to page the grid, `b` to toggle bookmarks, and `?` (`Shift + /`) to open an on-screen cheat-sheet. Shortcuts are ignored while typing in any field.
 
 4. Juggling Multiple Calls (Park & Resume Jobs)
 
