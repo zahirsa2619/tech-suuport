@@ -14,6 +14,16 @@ services:
       - ADMIN_PIN=${ADMIN_PIN:?Set ADMIN_PIN in .env to a strong non-default value}
       - ORG_NAME=${ORG_NAME:-IT Operations Command Center}
       - ORG_TAGLINE=${ORG_TAGLINE:-CompTIA Tech+ 6-Step Diagnostic Engine}
+      # v26.0 online: set PUBLIC_URL to your public https:// hostname so QR and
+      # remote-agent bootstrap links point at the publicly reachable address.
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      # Optional built-in TLS (serve HTTPS directly on PORT). Leave unset to run
+      # plain HTTP, or place a Caddy/cloudflared proxy in front of the container.
+      - TLS_CERT_FILE=${TLS_CERT_FILE:-}
+      - TLS_KEY_FILE=${TLS_KEY_FILE:-}
+      # Optional client-token gate for when the instance is publicly reachable.
+      - REQUIRE_CLIENT_TOKEN=${REQUIRE_CLIENT_TOKEN:-}
+      - CLIENT_TOKEN=${CLIENT_TOKEN:-}
     # The app embeds databank.json (served as a fallback when no databank.json
     # is present), so the image runs without a seed file. A named volume persists
     # tickets.json and backups/ across container restarts; without it, ticket

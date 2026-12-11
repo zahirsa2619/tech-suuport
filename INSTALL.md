@@ -1,6 +1,6 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v25.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v26.0)
 
-A complete guide for deploying the **Offline IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, and running the standalone Windows portable executable on field laptops.
+A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
 
 ---
 
@@ -118,11 +118,21 @@ it_troubleshooter_portable.exe
 * **Automated Tag Releases:** The GitHub Actions workflow also runs on `v*` tags. Pushing a tag cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets.
 * **Reproducible Databank:** The 20,000-playbook `databank.json` is generated from the original 5,000 trees by `build_playbooks.py` (in the repo). Run it with a backup of `databank.json` present to regenerate companions deterministically.
 
+### Option H: Online / HTTPS Exposure (v26.0)
+
+The app is fully LAN-capable on port `8080`, but can be exposed online for remote technicians. Pick one of three TLS/termination strategies:
+
+1. **Direct TLS (builtin):** set `TLS_CERT_FILE=/etc/letsencrypt/live/support.example.com/fullchain.pem` and `TLS_KEY_FILE=.../privkey.pem` in the systemd or compose env. The server then starts with `ListenAndServeTLS` and speaks HTTPS directly on `8080`.
+2. **Caddy (automatic Let's Encrypt):** put `deploy/Caddyfile` in place and run Caddy as a system service. It obtains/renews a certificate for your domain automatically and reverse-proxies to the app with `flush_interval -1` so SSE chat events stream immediately (not buffered). It also sets HSTS.
+3. **Cloudflare Tunnel:** edit `deploy/cloudflared.yml` with your tunnel ID and credentials file path, then run `cloudflared tunnel run`. This NATs through Cloudflare with an `http_status: 404` fallback origin — no inbound firewall ports required.
+
+After exposing the app, set `PUBLIC_URL=https://support.example.com` so absolute links and QR codes (remote session links, bookings, etc.) use the real public hostname. If the endpoint must be restricted to known clients, set `REQUIRE_CLIENT_TOKEN=1` and a strong shared `CLIENT_TOKEN`; every API request except `GET /api/health` must then include it as `X-Client-Token` or `?token=`.
+
 ---
 
-## 4. HTTP API Reference (v25.0)
+## 4. HTTP API Reference (v26.0)
 
-The v25.0 release keeps the API surface fully backward compatible: `severity` and `os` server-side filters, on top of the server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls). All endpoints live under `http://<SERVER_IP>:8080`. Bookmarks and favorites are browser-local (localStorage) and require no API changes.
+The v26.0 release keeps the v25.0 API surface fully backward compatible (`severity` and `os` server-side filters, 152-domain filter dropdown, debounced live search, "Page N of M" pagination) and adds the remote-diagnostics, bookings, chat, and voice endpoint families described below. All endpoints live under `http://<SERVER_IP>:8080`. Bookmarks and favorites are browser-local (localStorage) and require no API changes. When `REQUIRE_CLIENT_TOKEN=1` is set, only `GET /api/health` is exempt from the token guard.
 
 ### `/api/databank`
 
@@ -171,3 +181,63 @@ Returns a JSON array of the 152 distinct playbook categories (domains) with the 
 [{"name":"Active Directory","count":50}, ...]
 ```
 A matching `If-None-Match` request returns `304 Not Modified`; with `Accept-Encoding: gzip` the body is served `Content-Encoding: gzip`.
+
+### `/api/health`
+
+Liveness probe returning 200 with JSON status; exempt from the client-token guard.
+
+---
+
+## 5. v26.0 New Endpoint Families
+
+### Remote Diagnostics (consent-gated fix runner)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/api/remote/session` | Create a one-time session → `{"code": "...", "public_url": "..."}`; the body may carry an optional `name`. |
+| GET | `/api/remote/session` | List all sessions. |
+| DELETE | `/api/remote/session/{code}` | End a session (server‑side `rs.end`). |
+| POST | `/api/remote/task` | Queue commands against a session: `{"session": "<code>", "title": "...", "commands": ["cmd1", ...]}`. Empty command lists are rejected. |
+| GET | `/api/remote/checkin?code=` | Agent heartbeat; returns session validity and stats. |
+| GET | `/api/remote/poll?code=` | Agent fetches the next queued command `{"command_id": "...", "command": "..."}`. |
+| POST | `/api/remote/result` | Agent reports a result: `{"code", "command_id", "result", "status"}`. |
+| POST | `/api/remote/deny` | Agent reports a command the remote user denied. |
+| GET | `/api/remote/status` | Admin list; requires `X-Admin-PIN`. Returns sessions with OS, last‑seen, commands done. |
+| GET | `/api/remote/agent.ps1?code=` | Download the PowerShell agent for a session. |
+| GET | `/api/remote/agent.sh?code=` | Download the Bash agent for a session. |
+
+The agent polls every 3 s. On Windows it runs each command via `powershell -Command <cmd>`; on Linux/macOS via the shell. Every queued command only runs after the remote user approves it on the agent's own console.
+
+### Onsite Bookings
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/bookings` | List bookings: `{"bookings": [...]}`. |
+| POST | `/api/bookings` | Create/update a booking `{title, start, end, location, alarm_min}`. |
+| DELETE | `/api/bookings?id=` | Delete a booking by its ID. |
+| GET | `/api/bookings/alarms` | Return bookings whose reminder window has passed (and not yet alerted). |
+
+### Live Chat & Voice
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/api/chat/send` | Append a chat message: `{"text", "operator"}`. Blank text is rejected (400). |
+| GET | `/api/chat/recent` | Recent message history. |
+| GET | `/api/chat/stream` | Server‑Sent‑Events stream (`text/event-stream`) of new messages with 20 s keep‑alive. |
+| POST | `/api/voice/signal` | Store a WebRTC SDP offer/answer: `{"session", "sdp", "kind"}`. |
+| GET | `/api/voice/poll?session=` | Fetch the peer's stored SDP for a session. |
+
+Example remote-diagnostics flow:
+```bash
+# Operator creates a session
+code=$(curl -s -X POST http://<SERVER_IP>:8080/api/remote/session -d '{}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["code"])')
+
+# Operator queues approved commands
+curl -s -X POST http://<SERVER_IP>:8080/api/remote/task \
+  -H 'Content-Type: application/json' \
+  -d "{\"session\":\"$code\",\"title\":\"Diagnose\",\"commands\":[\"ipconfig /all\",\"ping gateway\"]}"
+
+# (Agents download agent.ps1 or agent.sh with ?code=$code and run them;
+#  each command waits for remote approval, then reports via /poll + /result)
+```
+Set `PUBLIC_URL` so `public_url` in the create response points at the real hostname for use in an emailed/QR link.

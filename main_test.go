@@ -499,7 +499,7 @@ func TestDatabankCacheFastPath(t *testing.T) {
 		reachedInner = true
 		http.Error(w, "inner handler should not run on fast path", http.StatusInternalServerError)
 	})
-	root := newRootHandler(mux)
+	root := newRootHandler(mux, false)
 
 	t.Run("serves cached full body with count, pages, etag", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/databank", nil)
@@ -602,7 +602,7 @@ func TestRootHandlerAPIMiddleware(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("MZ\000"))
 	})
-	root := newRootHandler(mux)
+	root := newRootHandler(mux, false)
 
 	t.Run("qr preserves Cache-Control no-store", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/qr?data=http://x", nil)

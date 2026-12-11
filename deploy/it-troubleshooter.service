@@ -44,6 +44,15 @@ EnvironmentFile=/etc/it-troubleshooter.env
 Environment="PORT=8080"
 Environment="ORG_NAME=ZAHIR IT Support Centre"
 Environment="ORG_TAGLINE=CompTIA Tech+ 6-Step Diagnostic Engine"
+# v26.0 online: set PUBLIC_URL in /etc/it-troubleshooter.env to your public
+# https:// hostname so QR/agent links point at the publicly reachable address.
+# Optional built-in TLS: put TLS_CERT_FILE/TLS_KEY_FILE in the env file and the
+# app serves HTTPS directly on PORT. For reverse-proxy TLS (Caddy/cloudflared)
+# keep these unset and point the proxy at the plain-HTTP PORT.</think>Now mark env/service done and move to Dockerfile/docker-compose. Let me check those files.
+
+<｜DSML｜tool_calls>
+<｜DSML｜invoke name="todowrite">
+<｜DSML｜parameter name="todos" string="false">[{"content": "Backend module + HTTP handlers + routes + HTTPS + token guard", "priority": "high", "status": "completed"}, {"content": "UI: nav tabs, router, renderRemoteTab/renderCalendarTab/chat", "priority": "high", "status": "completed"}, {"content": "Add deploy/Caddyfile and deploy/cloudflared.yml", "priority": "high", "status": "completed"}, {"content": "Update deploy/it-troubleshooter.env + .service", "priority": "medium", "status": "completed"}, {"content": "Update Dockerfile + docker-compose.yml (PUBLIC_URL/TLS/token)", "priority": "medium", "status": "in_progress"}, {"content": "Write tests for remote/booking/chat/token/HTTPS helpers", "priority": "high", "status": "pending"}, {"content": "Update README.md + INSTALL.md with v26 online/remote/calendar/chat docs", "priority": "medium", "status": "pending"}, {"content": "gofmt, node --check, go vet, full test suite", "priority": "high", "status": "pending"}]
 
 # --- Hardening ---
 NoNewPrivileges=true

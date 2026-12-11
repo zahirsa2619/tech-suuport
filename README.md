@@ -1,11 +1,13 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v25.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v26.0)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
-A fast, zero-dependency, 100% offline IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
-Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 20,000 validated L1, L2, and L3 playbooks baked directly into the binary.
+A fast, zero-dependency IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
+Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) — and now optionally exposed **online over HTTPS** — and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 20,000 validated L1, L2, and L3 playbooks baked directly into the binary.
 
-**v25.0** scales the playbook library from 10,000 to 20,000 validated playbooks, again via `build_playbooks.py` (10,000 new structurally-valid companion trees embedded in `databank.json`, spanning the same 152 domains). Each companion varies its symptom, severity, OS family and per-node commands/expected output to add breadth, though diagnostic narratives draw from a shared template pool rather than being fully bespoke per tree. Every companion's `os_family` uses the canonical UI-filterable set (Windows, Linux & Unix, Virtualization & VDI, macOS & Mobile, Networking & Firewalls, Cloud, Containers & DevOps, Hardware & Peripherals). At `PAGE_SIZE = 60` the full 20,000-playbook library now spans **334 pages** (333 full pages plus a 20-item final page). The databank HTTP introspection buffer cap was raised to 128 MiB to accommodate the larger payloads, and the release/version is bumped to **v25.0**.
+**v26.0** adds an **Online / HTTPS deployment tier**, **remote PC diagnostics & consent-gated fix running**, an **onsite booking calendar with alarms**, and **live chat + voice**. The server can now serve TLS directly (`TLS_CERT_FILE` + `TLS_KEY_FILE`), honor a public base URL and client token via `PUBLIC_URL` / `REQUIRE_CLIENT_TOKEN` / `CLIENT_TOKEN`, and ship with ready-made `deploy/Caddyfile` (automatic Let's Encrypt) and `deploy/cloudflared.yml` (Cloudflare Tunnel) configs terminating TLS and reverse-proxying to the app. The new **Remote Diagnostics** tab hands a one-time session code to any PC — a consent-gated PowerShell (`agent.ps1`) or Bash (`agent.sh`) agent polls for operator-approved diagnostic/fix commands, runs each (with the client clicking **Approve** or **Deny** per command), and streams results + machine OS / status back into the operator console. The **Calendar** tab schedules onsite visits with Reminder alarms that surface due bookings in-app. The **Chat & Voice** tab provides a WebRTC peer-to-peer voice link plus a text chat channel with live SSE streaming. All capabilities remain **zero external Go dependencies** and work fully offline on a LAN, with the online/HTTPS features being optional opt-in.
+
+**v25.0** scaled the playbook library from 10,000 to 20,000 validated playbooks via `build_playbooks.py` (10,000 new structurally-valid companion trees embedded in `databank.json`, spanning the same 152 domains). Each companion varies its symptom, severity, OS family and per-node commands/expected output to add breadth, though diagnostic narratives draw from a shared template pool rather than being fully bespoke per tree. Every companion's `os_family` uses the canonical UI-filterable set (Windows, Linux & Unix, Virtualization & VDI, macOS & Mobile, Networking & Firewalls, Cloud, Containers & DevOps, Hardware & Peripherals). At `PAGE_SIZE = 60` the full 20,000-playbook library now spans **334 pages** (333 full pages plus a 20-item final page). The databank HTTP introspection buffer cap was raised to 128 MiB to accommodate the larger payloads.
 
 **v24.0** adds **Bookmarks & Favorites** and **Keyboard Shortcuts** to the Triage UI, plus official **packaging** for Docker (multi-stage image + `docker-compose`), a hardened systemd unit, and a Homebrew formula / Scoop manifest for the release binary. Bookmarks lets an operator star any playbook card (★ / ☆, persisted locally in the browser) and instantly filter the grid to just favorited playbooks, or export the favorited set as JSON or Markdown. New keyboard shortcuts — `/` to focus search, `Esc` to clear/close, `←`/`→` to page results, `b` to toggle bookmarks, and `?` to open a cheat-sheet — sit alongside the existing `Ctrl/⌘+K`, `Y`/`N`, `1–4`, and `U` shortcuts, and are ignored while typing in a field.
 
@@ -31,6 +33,10 @@ Core Capabilities
 • Bookmarks & Favorites (v24.0): Star (★) any playbook card or open session to save it as a favorite, stored locally in the browser (`it_troubleshooter_bookmarks`). Toggle the `★ Bookmarked (N)` pill to filter the grid to favorites only, or export the favorited set as `Bookmarks JSON` / `Bookmarks MD` from the grid toolbar.
 • Keyboard Shortcuts (v24.0): `/` focuses the search box (opens the Command Palette from other views), `Esc` clears/closes, `←`/`→` page through results, `b` toggles the bookmarks filter, and `?` opens an on-screen cheat-sheet — all alongside the existing `Ctrl/⌘+K`, `Y`/`N`, `1–4`, and `U` session shortcuts. Shortcuts are ignored while you type in any field.
 • Multiple Packaging Options (v24.0): `Dockerfile` (multi-stage, non-root, hardened) with `docker-compose.yml`, a hardened systemd unit in `deploy/`, a Homebrew formula for linuxbrew (`packaging/homebrew/`), and a Scoop manifest for Windows (`packaging/scoop/`).
+• Online & HTTPS Deployment (v26.0): Optionally serve TLS directly via `TLS_CERT_FILE` + `TLS_KEY_FILE`, set a public base URL with `PUBLIC_URL`, and lock every non-health API behind a shared client token with `REQUIRE_CLIENT_TOKEN` + `CLIENT_TOKEN`. Ship ready-made reverse-proxy configs (`deploy/Caddyfile` with automatic Let's Encrypt, `deploy/cloudflared.yml` with a named Cloudflare Tunnel) that terminate TLS and stream SSE chat without buffering. `effectivePublicURL` builds absolute links (QR codes, direct links) for the engineered remote-agent URL.
+• Remote PC Diagnostics & Consent-Gated Fix Runner (v26.0): Generate a one-time session code in the **Remote** tab; download `agent.ps1` (Windows/PowerShell) or `agent.sh` (Linux/macOS/Bash) and run it on the target PC. The agent checks in, the operator queues approved diagnostic/fix commands, and each command is executed on the target **only after the client approves it** (Approve/Deny per command). The agent reports OS, last-seen heartbeat, command output, and exit status back into the operator console.
+• Onsite Booking Calendar (v26.0): Schedule onsite visits in the **Calendar** tab, set a reminder lead-time (`AlarmMin`), and have due bookings surface as an in-app alarm for the operator.
+• Live Chat & Voice (v26.0): The **Chat & Voice** tab offers a WebRTC peer-to-peer voice link (via `/api/voice/signal` SDP offer/answer exchange and `/api/voice/poll`) plus a text chat channel (`/api/chat/send`, `/api/chat/recent`, and a live SSE `/api/chat/stream`). All still work on a LAN with no internet connection.
 • GitHub Actions CI + Automated Tag Releases: `.github/workflows/ci.yml` lints (gofmt + go vet), runs the race-detector test suite (`go test -race -count=1`), and asserts cross-platform builds on every push to `main` and on pull requests. Pushing a `v*` tag additionally triggers the `release` job, which cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets with generated release notes.
 
 Quick Start & Deployment
@@ -58,11 +64,19 @@ Use code with caution.
 
 Variable	Default	Description
 ADMIN_PIN
-	1234	PIN required to unlock Tree Editor, Runbook Importer, and Branding settings
+	1234	PIN required to unlock Tree Editor, Runbook Importer, Branding, and Remote Diagnostics admin views
 ORG_NAME
 	IT Operations Command Center	Organization title shown in header, worksheets, and printed books
 ORG_TAGLINE
 	CompTIA Tech+ 6-Step Diagnostic Engine	Subtitle displayed across reports and headers
+PUBLIC_URL
+	(empty)	Public base URL (e.g. https://support.example.com) baked into absolute links/QR codes; falls back to the request Host when unset
+REQUIRE_CLIENT_TOKEN
+	(off)	If "1"/true, every API request except /api/health must present the shared token (X-Client-Token header or ?token=)
+CLIENT_TOKEN
+	(empty)	The shared client token; if REQUIRE_CLIENT_TOKEN is on and this is blank, the token guard is disabled
+TLS_CERT_FILE / TLS_KEY_FILE
+	(empty)	When both are set, the server listens with HTTPS (ListenAndServeTLS) using the given PEM cert/key
 
 
 2b. Docker (containerized deployment, v24.0)
@@ -80,19 +94,34 @@ curl -s http://127.0.0.1:8080/api/domains | head -c 200
 ```
 The image runs as the unprivileged `troubleshooter` user, serves the embedded 20,000-playbook databank, and exposes a `HEALTHCHECK` against `/api/domains`. The release binaries are also distributable via Homebrew (linuxbrew) via `packaging/homebrew/it-troubleshooter.rb` and via Scoop on Windows via `packaging/scoop/it-troubleshooter.json`.
 
+2c. Online / HTTPS Deployment (v26.0)
+
+After any of the options above, expose the app online and lock it down:
+
+* Direct TLS (builtin): set `TLS_CERT_FILE=/path/fullchain.pem` and `TLS_KEY_FILE=/path/privkey.pem`. The server then uses `ListenAndServeTLS` and serves HTTPS directly.
+* Caddy (automatic Let's Encrypt): copy `deploy/Caddyfile` into place and run Caddy. It obtains a certificate for your domain and reverse-proxies to `http://127.0.0.1:8080` with `flush_interval -1` so SSE chat events flush immediately.
+* Cloudflare Tunnel: adjust `deploy/cloudflared.yml` (fill in your tunnel ID and credentials file) and run `cloudflared tunnel run`. It exposes `http://127.0.0.1:8080` through a named tunnel with an `http_status:404` fallback.
+
+Then set `PUBLIC_URL=https://support.example.com` so absolute remote-agent links/QR codes use the real hostname, and — if the app is reachable beyond trusted staff — set `REQUIRE_CLIENT_TOKEN=1` with a shared `CLIENT_TOKEN`; every API request except `GET /api/health` must then present the token via the `X-Client-Token` header or `?token=`. The same variables pass through in `docker-compose.yml` and the systemd `deploy/it-troubleshooter.env`.
+
 3. Field Engineer Portable Mode (Windows USB)
 
 1. Click Download Windows .exe in the web UI toolbar (or download from http://<SERVER_IP>:8080/api/download/windows-exe).
 2. Copy IT_Troubleshooter_Portable.exe onto a USB stick or offline laptop.
 3. Double-click IT_Troubleshooter_Portable.exe—it automatically starts a local server on http://127.0.0.1:8080 and opens your browser with all 20,000 playbooks ready offline.
 
-REST API (v25.0)
+REST API (v26.0)
 
-The v25.0 release keeps the API surface unchanged and fully backward compatible: `severity`, `os`, `category`, `q` and `page` filters, 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls. Bookmarks and favorites are stored entirely in the browser (`localStorage`), so no API changes were required.
+The v26.0 release keeps the v25.0 API surface fully backward compatible and adds the remote-diagnostics, bookings, chat, and voice endpoint families. Bookmarks and favorites are stored entirely in the browser (`localStorage`), so those need no API. When `REQUIRE_CLIENT_TOKEN=1` is set, every endpoint below except `/api/health` requires the shared token (`X-Client-Token` header or `?token=`).
 
 * GET /api/databank?category=&severity=&os=&q=&page= — Full playbook encyclopedia as a JSON array (omit all params for the full 20,000). `category` filters by domain (case-insensitive exact match); `severity` filters by serverity prefix (e.g. `P1` matches `P1-Critical`); `os` filters by OS-family substring (e.g. `windows`, `linux`); `q` does free-text search (symptom, category, id, keywords, tags, commands, expected_output); and `page` returns 60 trees (1-based; out-of-range pages yield `[]`, with `PAGE_SIZE = 60` spanning 334 pages for the full library). Responses include `X-Total-Count` and `X-Total-Pages` describing the filtered result set, plus `ETag` / `Vary: Accept-Encoding` and transparent `Content-Encoding: gzip` when requested.
 * GET /api/domains — The 152 distinct playbook domains with playbook counts per domain, sorted by name (`[{"name":"...","count":50}, ...]`). Served with `ETag` and gzip support; a matching `If-None-Match` returns `304 Not Modified`.
 * ETag / Gzip — All API responses carry an `ETag` (SHA-256 of the body). With `Accept-Encoding: gzip` the body is served `Content-Encoding: gzip`; a matching `If-None-Match` gets `304 Not Modified`.
+* Remote Diagnostics (v26.0) — `POST /api/remote/session` (create a session → `{code, public_url}`; also `GET` lists all), `DELETE /api/remote/session/{code}` (end), `POST /api/remote/task` (queue an approved command list), `GET /api/remote/checkin?code=` (agent heartbeat), `GET /api/remote/poll?code=` (agent fetches the next queued command), `POST /api/remote/result` (agent reports output/exit), `POST /api/remote/deny` (agent rejects a command the client denied), `GET /api/remote/status` (admin, `X-Admin-PIN`; sessions + OS + last seen + commands done), `GET /api/remote/agent.ps1?code=` and `GET /api/remote/agent.sh?code=` (download the consent-gated agent script for that session).
+* Onsite Bookings (v26.0) — `GET /api/bookings` (list), `POST /api/bookings` (create/update a `booking` with `title`, `start`, `end`, `location`, `alarm_min`), `DELETE /api/bookings?id=` (remove), `GET /api/bookings/alarms` (due reminders).
+* Live Chat (v26.0) — `POST /api/chat/send` (`{text, operator}`), `GET /api/chat/recent` (message history), `GET /api/chat/stream` (SSE: `text/event-stream` with 20-second keep-alive).
+* Voice (v26.0) — `POST /api/voice/signal` (`{session, sdp, kind}` WebRTC signaling), `GET /api/voice/poll?session=` (fetch the peer's SDP).
+* GET /api/health — Liveness probe; exempt from the client-token guard.
 
 Operator How-To Guide
 
@@ -158,6 +187,12 @@ Use this workflow when repairing physical hardware in server rooms or remote sit
 • Live Probe (#/probe): Run real-time DNS lookups, reachability checks, and TCP port scans (22, 80, 443, 445, 3389, etc.) against any internal host and attach results directly to your active ticket.
 • IT Quick Reference (#/reference): Offline cheat sheets for common TCP/UDP ports, Windows BSOD & HTTP status codes, BIOS/UEFI POST beep/LED patterns, an IPv4 Subnet / VLSM Calculator, and a Base64 / URL / JWT Decoder.
 • Ticket History & Analytics (#/tickets & #/analytics): Search past tickets, re-print any historical ticket to PDF, view resolution/escalation metrics, or export a CSV report for management.
+
+7. Remote Diagnostics, Onsite Bookings & Live Chat (v26.0)
+
+• Remote Diagnostics (#/remote): Click New Session to get a one-time session code (and a public link built from `PUBLIC_URL`). Have the technician on the remote PC open that link and download + run `agent.ps1` (Windows) or `agent.sh` (Linux/macOS). Back in the console, add enabled commands/fix steps to the queued job; each must be **Approved** by the remote user in the agent before it runs. The agent reports each command's output and exit code, and the console shows the machine's OS and last-seen heartbeat per session. Sign off the session with End Session.
+• Onsite Bookings (#/calendar): Click to add an onsite visit (title, start/end, location) and set a reminder lead-time. Due reminders surface as an alarm so the operator is prompted in advance of the visit.
+• Chat & Voice (#/chat): Open the tab on both the operator console and a remote browser. Click Connect Voice to exchange WebRTC signals via `/api/voice/signal` and establish a peer-to-peer audio channel; type messages that stream live over `/api/chat/stream` and persist in `/api/chat/recent`.
 
 Administrator Guide (PIN-Protected)
 

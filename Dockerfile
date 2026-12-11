@@ -22,6 +22,11 @@ COPY --from=builder /out/IT_Troubleshooter /app/IT_Troubleshooter
 RUN chown -R troubleshooter:troubleshooter /app
 USER troubleshooter
 
+# Runtime overrides may also be supplied via --env / compose:
+#   PUBLIC_URL (https:// public hostname for QR/agent links),
+#   TLS_CERT_FILE + TLS_KEY_FILE (serve HTTPS directly on PORT),
+#   REQUIRE_CLIENT_TOKEN + CLIENT_TOKEN (optional API access gate).
+# Leave those unset for plain HTTP behind a Caddy/cloudflared proxy.
 ENV PORT=8080 \
     ORG_NAME="IT Operations Command Center" \
     ORG_TAGLINE="CompTIA Tech+ 6-Step Diagnostic Engine"

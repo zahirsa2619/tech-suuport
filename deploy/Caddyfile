@@ -1,0 +1,42 @@
+# IT Troubleshooter — public HTTPS entry point (Caddy + automatic Let's Encrypt).
+#
+# Caddy automatically obtains and renews a trusted certificate for your domain,
+# then reverse-proxies to the local app listening on 127.0.0.1:8080.
+#
+# Usage:
+#   sudo install -Dm0644 -o root -g root deploy/Caddyfile /etc/caddy/Caddyfile
+#   sudo systemctl enable --now caddy
+#
+# Notes:
+#   * Replace it.example.com with your public hostname. Your DNS must point an
+#     A (or AAAA) record at this server and port 80/443 reachable, or the
+#     Let's Encrypt handshake fails.
+#   * The app reads PUBLIC_URL to build correct QR/share/agent links. Set it
+#     to your public https:// hostname in /etc/it-troubleshooter.env and the
+#     systemd unit's Environment= line.
+#   * flush_interval -1 disables buffering for the Server-Sent Events live-chat
+#     stream so messages flush immediately instead of being batched.
+#   * If your app must sit behind a client token, set REQUIRE_CLIENT_TOKEN=1
+#     and CLIENT_TOKEN=... in the app env; nothing extra is needed in Caddy.
+#
+# You can test the reverse proxy before going live with:
+#   caddy file-server --root /tmp/test
+# This file assumes you have the packaged binary running on 127.0.0.1:8080.
+
+it.example.com {
+	# Enforce HTTPS and redirect plain HTTP to the public URL.
+	encode gzip
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Keep SSE flowing: do not buffer text/event-stream responses.
+		flush_interval -1
+	}
+
+	header {
+		# Harden responses a little.
+		-Strict-Transport-Security
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+	}
+}

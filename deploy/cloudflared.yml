@@ -1,0 +1,31 @@
+# IT Troubleshooter — free HTTPS via Cloudflare Quick Tunnel (cloudflared).
+#
+# Quick Tunnels give you a public https://<random>.trycloudflare.com URL with no
+# domain or firewall changes. Use Cloudflare Tunnels (named) for a domain name.
+#
+# Usage (install cloudflared from S3 as the same machine owns the app):
+#   sudo cloudflared service install --config deploy/cloudflared.yml  # EOL soon
+# Or run in the foreground / systemd unit:
+#   cloudflared tunnel run --config /etc/cloudflared/cloudflared.yml
+# Simplest one-shot (no config needed):
+#   cloudflared tunnel --url http://127.0.0.1:8080
+#
+# For a named tunnel pointing at your own domain:
+#   cloudflared tunnel login
+#   cloudflared tunnel create it-troubleshooter
+#   cloudflared tunnel route dns it-troubleshooter it.example.com
+#   then uncomment "tunnel:" below with your tunnel UUID.
+#
+# Set PUBLIC_URL in the app env to https://it.example.com (or the
+# trycloudflare URL) so QR/agent links point at the public host.
+
+tunnel: it-troubleshooter
+credentials-file: /etc/cloudflared/8a9f2d0c-0000-0000-0000-000000000000.json
+
+ingress:
+  # App reverse-proxied directly by cloudflared.
+  - hostname: it.example.com
+    service: http://127.0.0.1:8080
+    # SSE (live chat) works through cloudflared with no special flushing: it
+    # streams the underlying HTTP/1.1 or HTTP/2 response through.
+  - service: http_status:404

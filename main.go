@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/binary"
@@ -31,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v25.0"
+const APP_VERSION = "v26.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -850,6 +851,514 @@ func (s *ticketStore) all() []Ticket {
 }
 
 var dbMu sync.RWMutex
+
+/* ================= v26.0: ONLINE DEPLOYMENT / HTTPS =================
+ * PUBLIC_URL        optional external base URL (e.g. https://it.example.com)
+ *                   used for QR payloads and shareable links.
+ * TLS_CERT_FILE     optional: when set together with TLS_KEY_FILE the HTTP
+ *                   server is started with net/http's built-in TLS instead of
+ *                   requiring an external reverse proxy.
+ * TLS_KEY_FILE      TLS private key PEM alongside TLS_CERT_FILE.
+ * REQUIRE_CLIENT_TOKEN: when "1"/"true", every non-API page load and API call
+ *                   must carry X-Client-Token matching CLIENT_TOKEN to reach
+ *                   the app. Blank CLIENT_TOKEN disables the requirement so a
+ *                   fresh install is not accidentally locked out.
+ * CLIENT_TOKEN      shared secret for REQUIRE_CLIENT_TOKEN.
+ */
+var serverCfg = struct {
+	publicURL    string
+	tlsCertFile  string
+	tlsKeyFile   string
+	requireToken bool
+	clientToken  string
+}{
+	publicURL:   strings.TrimRight(os.Getenv("PUBLIC_URL"), "/"),
+	tlsCertFile: os.Getenv("TLS_CERT_FILE"),
+	tlsKeyFile:  os.Getenv("TLS_KEY_FILE"),
+	clientToken: os.Getenv("CLIENT_TOKEN"),
+}
+
+// effectivePublicURL returns the configured PUBLIC_URL or falls back to the
+// current request's scheme+host, which lets QR codes and share links work
+// whether the app is fronted by Caddy (public https URL) or reached directly.
+func effectivePublicURL(r *http.Request) string {
+	base := serverCfg.publicURL
+	if base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	if r != nil && r.Host != "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		return scheme + "://" + r.Host
+	}
+	return ""
+}
+
+// tokenLocked returns true when REQUIRE_CLIENT_TOKEN is enabled and the request
+// does not carry a matching X-Client-Token. It is false (not enforced) when
+// CLIENT_TOKEN is blank so misconfiguration cannot lock everyone out.
+func tokenLocked(r *http.Request) bool {
+	enabled := os.Getenv("REQUIRE_CLIENT_TOKEN")
+	if strings.TrimSpace(enabled) != "1" && !strings.EqualFold(strings.TrimSpace(enabled), "true") {
+		return false
+	}
+	tok := serverCfg.clientToken
+	if tok == "" {
+		return false
+	}
+	return !constantTimeEqual(r.Header.Get("X-Client-Token"), tok)
+}
+
+func constantTimeEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var v byte
+	for i := 0; i < len(a); i++ {
+		v |= a[i] ^ b[i]
+	}
+	return v == 0
+}
+
+// installClientTokenGuard reports whether REQUIRE_CLIENT_TOKEN is active and a
+// CLIENT_TOKEN is configured. When active, newRootHandler rejects unauthenticated
+// requests. The guard itself is applied inside newRootHandler and reuses
+// tokenLocked so the behaviour stays consistent with the pre-route middleware.
+func installClientTokenGuard() bool {
+	if serverCfg.clientToken == "" {
+		return false
+	}
+	enabled := strings.TrimSpace(os.Getenv("REQUIRE_CLIENT_TOKEN"))
+	return enabled == "1" || strings.EqualFold(enabled, "true")
+}
+
+/* ================= v26.0: REMOTE PC DIAGNOSTICS ================= */
+type remoteCommand struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"` // info | command | script | prompt-consent
+	Title       string `json:"title,omitempty"`
+	Command     string `json:"command,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	PromptYesNo bool   `json:"prompt_yes_no,omitempty"`
+	Done        bool   `json:"done,omitempty"`
+	Result      string `json:"result,omitempty"`
+	Status      string `json:"status,omitempty"` // queued | running | failed | done
+	ord         int    `json:"-"`
+}
+type remoteTask struct {
+	ID       string          `json:"id"`
+	Session  string          `json:"session"`
+	Title    string          `json:"title,omitempty"`
+	Commands []string        `json:"commands"`
+	Result   string          `json:"result,omitempty"`
+	Status   string          `json:"status,omitempty"`
+	Queue    []remoteCommand `json:"queue,omitempty"`
+}
+type remoteSession struct {
+	Code          string       `json:"code"`
+	CreatedAt     string       `json:"created_at"`
+	Status        string       `json:"status"` // ready | connected | finished
+	Notes         string       `json:"notes,omitempty"`
+	OS            string       `json:"os,omitempty"`
+	AgentPing     time.Time    `json:"agent_ping,omitempty"`
+	LastSeen      string       `json:"last_seen,omitempty"`
+	CommandsDone  int          `json:"commands_done,omitempty"`
+	Tasks         []remoteTask `json:"tasks,omitempty"`
+	ScreenShareID string       `json:"screen_share_id,omitempty"`
+}
+
+type remoteStore struct {
+	mu       sync.Mutex
+	sessions map[string]*remoteSession
+}
+
+func newRemoteStore() *remoteStore {
+	return &remoteStore{sessions: make(map[string]*remoteSession)}
+}
+
+// randomCode produces a short numeric code for peer-to-peer pairing.
+func randomCode(prefix string, length int) string {
+	src := []rune("0123456789")
+	b := make([]rune, length)
+	now := time.Now().UnixNano()
+	for i := range b {
+		b[i] = src[now%int64(len(src))]
+		now = now/7 + int64(i*31)
+	}
+	return prefix + string(b)
+}
+
+// randHex returns n random bytes as hex using crypto/rand.
+func randHex(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		b = []byte(fmt.Sprintf("%d-%d", time.Now().UnixNano(), n))
+	}
+	return hex.EncodeToString(b)
+}
+
+func (rs *remoteStore) create() *remoteSession {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	s := &remoteSession{
+		Code:      randomCode("IT-", 4),
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		Status:    "ready",
+	}
+	// avoid duplicate codes currently live
+	for i := 0; i < 1000; i++ {
+		taken := false
+		for _, ex := range rs.sessions {
+			if ex.Code == s.Code {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			break
+		}
+		s.Code = randomCode("IT-", 4)
+	}
+	rs.sessions[s.Code] = s
+	return s
+}
+
+func (rs *remoteStore) get(code string) (*remoteSession, bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	s, ok := rs.sessions[code]
+	return s, ok
+}
+
+func (rs *remoteStore) list() []*remoteSession {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	out := make([]*remoteSession, 0, len(rs.sessions))
+	for _, s := range rs.sessions {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	return out
+}
+
+// queueTask appends a new task to a session (operator-driven). Returns the task.
+func (rs *remoteStore) queueTask(code, title string, commands []string) (*remoteTask, bool) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	s, ok := rs.sessions[code]
+	if !ok || len(commands) == 0 {
+		return nil, false
+	}
+	t := &remoteTask{
+		ID:       randHex(8),
+		Session:  s.Code,
+		Title:    title,
+		Commands: commands,
+		Status:   "queued",
+	}
+	// expand commands into a queue of consent prompts for the agent
+	for i, cmd := range commands {
+		k := "command"
+		if strings.HasPrefix(strings.TrimSpace(cmd), "#") {
+			k = "info"
+		}
+		t.Queue = append(t.Queue, remoteCommand{
+			ID:          randHex(6),
+			Kind:        k,
+			Title:       title,
+			Command:     cmd,
+			Prompt:      fmt.Sprintf("Authorize running: %s", cmd),
+			PromptYesNo: true,
+			Status:      "queued",
+			ord:         i,
+		})
+	}
+	s.Tasks = append(s.Tasks, *t)
+	return t, true
+}
+
+func (s *remoteStore) agentCheckin(code string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return false
+	}
+	ss.AgentPing = time.Now()
+	ss.LastSeen = time.Now().UTC().Format(time.RFC3339)
+	if ss.Status == "ready" {
+		ss.Status = "connected"
+	}
+	// Count commands already settled so the dashboard reflects progress.
+	done := 0
+	for _, t := range ss.Tasks {
+		for _, c := range t.Queue {
+			if c.Done {
+				done++
+			}
+		}
+	}
+	ss.CommandsDone = done
+	return true
+}
+
+// nextCommandFor picks the next un-done, queued command for the agent across a
+// session's tasks and marks it running. Returns nil when nothing is pending.
+func (s *remoteStore) nextCommandFor(code string) *remoteCommand {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return nil
+	}
+	for ti := range ss.Tasks {
+		t := &ss.Tasks[ti]
+		for ci := range t.Queue {
+			c := &t.Queue[ci]
+			if !c.Done && c.Status == "queued" {
+				c.Status = "running"
+				return c
+			}
+		}
+	}
+	return nil
+}
+
+func (s *remoteStore) completeCommand(code, cmdID, result, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return
+	}
+	for ti := range ss.Tasks {
+		t := &ss.Tasks[ti]
+		for ci := range t.Queue {
+			c := &t.Queue[ci]
+			if c.ID == cmdID {
+				c.Done = true
+				c.Result = result
+				c.Status = status
+				// mark task done when all commands settled
+				allDone := true
+				for _, qc := range t.Queue {
+					if !qc.Done {
+						allDone = false
+						break
+					}
+				}
+				if allDone {
+					t.Status = status
+					t.Result = result
+				}
+				return
+			}
+		}
+	}
+}
+
+// denyCommand records user refusal without executing, marking the command done.
+func (s *remoteStore) denyCommand(code, cmdID, reason string) {
+	s.completeCommand(code, cmdID, "REFUSED: "+reason, "denied")
+}
+
+// end removes a session from the store (admin ends it from the dashboard).
+func (s *remoteStore) end(code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, code)
+}
+
+/* ================= v26.0: BOOKING CALENDAR ================= */
+type booking struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Start      string `json:"start"` // RFC3339
+	End        string `json:"end"`
+	Operator   string `json:"operator,omitempty"`
+	Location   string `json:"location,omitempty"`
+	Notes      string `json:"notes,omitempty"`
+	AlarmMin   int    `json:"alarm_minutes,omitempty"` // scheduled offset before start
+	AlarmFired bool   `json:"alarm_fired,omitempty"`
+	Status     string `json:"status,omitempty"` // confirmed | tentative | done | cancelled
+	CreatedAt  string `json:"created_at,omitempty"`
+}
+
+const bookingsFile = "bookings.json"
+
+type bookingStore struct {
+	mu       sync.Mutex
+	path     string
+	bookings []booking
+}
+
+func newBookingStore(path string) *bookingStore {
+	s := &bookingStore{path: path}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &s.bookings); err != nil {
+			log.Printf("bookings parse error (starting empty): %v", err)
+			s.bookings = []booking{}
+		}
+	}
+	if s.bookings == nil {
+		s.bookings = []booking{}
+	}
+	return s
+}
+
+func (s *bookingStore) flushLocked() error {
+	data, err := json.MarshalIndent(s.bookings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(s.path, data)
+}
+
+func (s *bookingStore) all() []booking {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]booking, len(s.bookings))
+	copy(out, s.bookings)
+	return out
+}
+
+func (s *bookingStore) upsert(b booking) (booking, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if b.ID == "" {
+		b.ID = randHex(8)
+		b.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	found := false
+	for i := range s.bookings {
+		if s.bookings[i].ID == b.ID {
+			s.bookings[i] = b
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.bookings = append(s.bookings, b)
+	}
+	if err := s.flushLocked(); err != nil {
+		if !found && len(s.bookings) > 0 {
+			s.bookings = s.bookings[:len(s.bookings)-1]
+		}
+		return booking{}, err
+	}
+	return b, nil
+}
+
+func (s *bookingStore) delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.bookings {
+		if s.bookings[i].ID == id {
+			s.bookings = append(s.bookings[:i], s.bookings[i+1:]...)
+			return s.flushLocked()
+		}
+	}
+	return nil
+}
+
+// dueAlarms returns the outstanding bookings whose AlarmMin window has passed
+// but whose alarm has not yet fired, and atomically marks them fired.
+func (s *bookingStore) dueAlarms() []booking {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	var due []booking
+	for i := range s.bookings {
+		b := &s.bookings[i]
+		if b.AlarmFired || b.AlarmMin <= 0 || b.Status == "cancelled" {
+			continue
+		}
+		start, err := time.Parse(time.RFC3339, b.Start)
+		if err != nil {
+			continue
+		}
+		if now.After(start.Add(-time.Duration(b.AlarmMin) * time.Minute)) {
+			b.AlarmFired = true
+			due = append(due, *b)
+		}
+	}
+	if len(due) > 0 {
+		_ = s.flushLocked()
+	}
+	return due
+}
+
+/* ================= v26.0: LIVE CHAT + VOICE ================= */
+type chatMessage struct {
+	ID       string `json:"id"`
+	Room     string `json:"room"`
+	Operator string `json:"operator,omitempty"`
+	Text     string `json:"text"`
+	Voice    bool   `json:"voice,omitempty"`
+	At       string `json:"at"`
+	Session  string `json:"session,omitempty"`
+}
+
+type chatBuffer struct {
+	mu       sync.Mutex
+	messages []chatMessage
+	subs     map[chan chatMessage]struct{}
+}
+
+func newChatBuffer() *chatBuffer {
+	return &chatBuffer{subs: make(map[chan chatMessage]struct{})}
+}
+
+func (c *chatBuffer) add(m chatMessage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m.ID = randHex(8)
+	m.At = time.Now().UTC().Format(time.RFC3339)
+	c.messages = append(c.messages, m)
+	if len(c.messages) > 200 {
+		c.messages = c.messages[len(c.messages)-200:]
+	}
+	for ch := range c.subs {
+		select {
+		case ch <- m:
+		default:
+		}
+	}
+}
+
+func (c *chatBuffer) subscribe() (chan chatMessage, func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan chatMessage, 32)
+	c.subs[ch] = struct{}{}
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if _, ok := c.subs[ch]; ok {
+				delete(c.subs, ch)
+				close(ch)
+			}
+		})
+	}
+}
+
+func (c *chatBuffer) recent(n int) []chatMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]chatMessage, 0, len(c.messages))
+	for _, m := range c.messages {
+		out = append(out, m)
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out
+}
 
 // validateTree checks structural integrity of a single decision tree and
 // that every node is reachable from the start node, ending in a DONE node.
@@ -1899,6 +2408,552 @@ func handleGetTickets(store *ticketStore) http.HandlerFunc {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
+	}
+}
+
+/* ================= v26.0: REMOTE SESSION HANDLERS ================= */
+
+// handleRemoteSession POST creates a new remote pairing session, GET lists all
+// live sessions (admin-only), DELETE marks one finished.
+func handleRemoteSession(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			var body struct {
+				Notes string `json:"notes"`
+			}
+			if r.Body != nil {
+				_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body)
+			}
+			s := store.create()
+			s.Notes = body.Notes
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"code":       s.Code,
+				"status":     s.Status,
+				"created_at": s.CreatedAt,
+				"public_url": effectivePublicURL(r) + "/#/remote/" + s.Code,
+			})
+		case http.MethodGet:
+			if !requireAdmin(w, r) {
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": store.list()})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// handleRemoteTask queues a new diagnostic task for an agent. POST body is
+// {"session": "<code>", "title": "...", "commands": ["cmd1", "cmd2"]}.
+func handleRemoteTask(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Session  string   `json:"session"`
+			Title    string   `json:"title"`
+			Commands []string `json:"commands"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid JSON"})
+			return
+		}
+		if len(body.Commands) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "commands required"})
+			return
+		}
+		t, ok := store.queueTask(body.Session, body.Title, body.Commands)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "task": t})
+	}
+}
+
+// handleRemoteCheckin is called by the agent with ?code= to announce it is
+// alive. Agent scripts pass the session code; no admin auth is required because
+// the code itself is the bearer secret.
+func handleRemoteCheckin(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		code := r.URL.Query().Get("code")
+		if code == "" {
+			code = r.PostFormValue("code")
+		}
+		code = strings.TrimSpace(code)
+		if code == "" || !store.agentCheckin(code) {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	}
+}
+
+// handleRemotePoll is called by the agent to fetch the next authorized command.
+// GET /api/remote/poll?code=IT-1234. When nothing is queued it returns ok with
+// no task so the agent can sleep and poll again.
+func handleRemotePoll(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		if code == "" || !store.agentCheckin(code) {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		c := store.nextCommandFor(code)
+		if c == nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":         true,
+			"command_id": c.ID,
+			"kind":       c.Kind,
+			"prompt":     c.Prompt,
+			"command":    c.Command,
+		})
+	}
+}
+
+// handleRemoteResult receives the agent's execution result for a command.
+// POST /api/remote/result with {"code":"...","command_id":"...","result":"...","status":"done"}
+// Agent must echo the session code and command id received by poll.
+func handleRemoteResult(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Code      string `json:"code"`
+			CommandID string `json:"command_id"`
+			Result    string `json:"result"`
+			Status    string `json:"status"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid JSON"})
+			return
+		}
+		code := strings.TrimSpace(body.Code)
+		if code == "" || !store.agentCheckin(code) {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		status := body.Status
+		if status == "" {
+			status = "done"
+		}
+		store.completeCommand(code, body.CommandID, body.Result, status)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	}
+}
+
+// handleRemoteDeny records that the technician-with-end-user refused a command.
+func handleRemoteDeny(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Code      string `json:"code"`
+			CommandID string `json:"command_id"`
+			Reason    string `json:"reason"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body)
+		store.denyCommand(strings.TrimSpace(body.Code), body.CommandID, body.Reason)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	}
+}
+
+// handleRemoteStatus returns the live session list for the sidebar (admin).
+func handleRemoteStatus(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireAdmin(w, r) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": store.list()})
+	}
+}
+
+// handleRemoteAgentScript serves the agent download based on OS family.
+// GET /api/remote/agent.ps1?code=IT-1234&token=... (Windows) or
+// GET /api/remote/agent.sh?code=IT-1234&token=... (Linux/macOS).
+func handleRemoteAgentScript(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		if code == "" || (func() bool { _, ok := store.get(code); return !ok })() {
+			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
+		base := effectivePublicURL(r)
+		if strings.HasSuffix(r.URL.Path, ".ps1") {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Disposition", "attachment; filename=it-troubleshooter-agent.ps1")
+			_, _ = w.Write([]byte(agentPS1(code, base)))
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=it-troubleshooter-agent.sh")
+		_, _ = w.Write([]byte(agentSH(code, base)))
+	}
+}
+
+// agentPS1 returns the consent-gated PowerShell agent. It polls the server for
+// the next authorized command, prompts the end user to consent to each command
+// ([Y/N]), executes it locally, and reports the output back. Any command can be
+// explicitly refused by the user, which the server records.
+func agentPS1(code, base string) string {
+	base = strings.TrimRight(base, "/")
+	return `# IT Troubleshooter Remote Diagnostic Agent (Windows / PowerShell)
+# Session: ` + code + `
+# Server:  ` + base + `
+# Usage: powershell -ExecutionPolicy Bypass -File it-troubleshooter-agent.ps1
+$ErrorActionPreference = "Continue"
+$Code = "` + code + `"
+$Base = "` + base + `"
+
+function Checkin {
+  try { Invoke-RestMethod -Uri "$Base/api/remote/checkin?code=$Code" -Method Get -TimeoutSec 10 | Out-Null } catch {}
+}
+
+function Poll {
+  try {
+    $r = Invoke-RestMethod -Uri "$Base/api/remote/poll?code=$Code" -Method Get -TimeoutSec 15
+    return $r
+  } catch {
+    return $null
+  }
+}
+
+function Report($cmdId, $text, $status) {
+  $body = @{ Code = $Code; command_id = $cmdId; result = $text; status = $status } | ConvertTo-Json
+  try { Invoke-RestMethod -Uri "$Base/api/remote/result" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null } catch {}
+}
+
+function DenyAction($cmdId, $reason) {
+  $body = @{ Code = $Code; command_id = $cmdId; reason = $reason } | ConvertTo-Json
+  try { Invoke-RestMethod -Uri "$Base/api/remote/deny" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null } catch {}
+}
+
+Write-Host "IT Troubleshooter Agent connected to $Base (session $Code)."
+Write-Host "Press Ctrl+C to stop. Commands will always ask for your consent."
+Checkin
+while ($true) {
+  Start-Sleep -Seconds 3
+  Checkin
+  $t = Poll
+  if ($null -eq $t -or -not $t.ok) { continue }
+  if (-not $t.command_id) { continue }
+
+  if ($t.kind -eq "info") {
+    Write-Host ""
+    Write-Host [INFO] $t.command
+    Report $t.command_id ([string]$t.command) "done"
+    continue
+  }
+
+  if ($t.kind -eq "prompt-consent") {
+    Write-Host ""
+    Write-Host "Requested action with consent prompt: $($t.prompt)"
+    Write-Host "This is informational and does not require entering a command."
+    Report $t.command_id "Consent acknowledged (informational)." "done"
+    continue
+  }
+
+  # command (may carry a consent prompt, but the agent still asks regardless)
+  Write-Host ""
+  Write-Host "" -NoNewline
+  Write-Host "The remote IT technician wants to run:" -ForegroundColor Yellow
+  Write-Host "    $($t.command)" -ForegroundColor Cyan
+  Write-Host -NoNewline "Allow? [Y]es / [N]o: "
+  $answer = Read-Host
+  if ($answer -match "^(?i)y(es)?$") {
+    Write-Host "Executing..." -ForegroundColor Green
+    try {
+      $cmdArg = $t.command
+      $out = & powershell -NoProfile -Command $cmdArg 2>&1 | Out-String
+      Report $t.command_id ([string]$out) "done"
+    } catch {
+      Report $t.command_id "[error] $($_.Exception.Message)" "failed"
+    }
+  } else {
+    Write-Host "Command refused." -ForegroundColor DarkYellow
+    DenyAction $t.command_id "user refused on device"
+  }
+}
+`
+}
+
+// agentSH returns the consent-gated bash agent for Linux/macOS field machines.
+// The quoting strategy keeps the server-provided command as a single argument
+// to eval while never passing remote text directly to a shell without consent.
+func agentSH(code, base string) string {
+	base = strings.TrimRight(base, "/")
+	return `#!/usr/bin/env bash
+# IT Troubleshooter Remote Diagnostic Agent (Linux / macOS / bash)
+# Session: ` + code + `
+# Server:  ` + base + `
+# Usage: bash it-troubleshooter-agent.sh
+set -u
+CODE="` + code + `"
+BASE="` + base + `"
+
+checkin() {
+  curl -fsS "$BASE/api/remote/checkin?code=$CODE" -o /dev/null 2>/dev/null || true
+}
+
+poll() {
+  curl -fsS "$BASE/api/remote/poll?code=$CODE" 2>/dev/null
+}
+
+jsonesc() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+report() {
+  local cid="$1" text="$2" status="$3"
+  local body
+  body=$(printf '{"code":"%s","command_id":"%s","result":"%s","status":"%s"}' "$CODE" "$cid" "$(jsonesc "$text")" "$status")
+  curl -fsS -X POST "$BASE/api/remote/result" -H "Content-Type: application/json" --data-binary "$body" -o /dev/null 2>/dev/null || true
+}
+
+deny() {
+  local cid="$1" reason="$2"
+  local body
+  body=$(printf '{"code":"%s","command_id":"%s","reason":"%s"}' "$CODE" "$cid" "$(jsonesc "$reason")")
+  curl -fsS -X POST "$BASE/api/remote/deny" -H "Content-Type: application/json" --data-binary "$body" -o /dev/null 2>/dev/null || true
+}
+
+echo "IT Troubleshooter Agent connected to $BASE (session $CODE)."
+echo "Press Ctrl+C to stop. Every command will ask the on-device user for permission."
+checkin
+while true; do
+  sleep 3
+  checkin
+  out=$(poll) || continue
+  cid=$(printf '%s' "$out" | sed -n 's/.*"command_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  kind=$(printf '%s' "$out" | sed -n 's/.*"kind"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  cmd=$(printf '%s' "$out" | sed -n 's/.*"command"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  prompt=$(printf '%s' "$out" | sed -n 's/.*"prompt"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  [ -z "$cid" ] && continue
+
+  if [ "$kind" = "info" ]; then
+    echo ""
+    echo "[INFO] $cmd"
+    report "$cid" "$cmd" "done"
+    continue
+  fi
+
+  if [ "$kind" = "prompt-consent" ]; then
+    echo ""
+    echo "Consent prompt: $prompt"
+    report "$cid" "Consent acknowledged (informational)." "done"
+    continue
+  fi
+
+  echo ""
+  echo "The remote IT technician wants to run:" >&2
+  echo "    $cmd" >&2
+  printf 'Allow? [Y]es / [N]o: ' >&2
+  read -r ans
+  case "$ans" in
+    y|Y|yes|YES)
+      echo "Executing..." >&2
+      res=$( ( eval "$cmd" ) 2>&1 )
+      status="done"
+      rc=$?
+      [ $rc -ne 0 ] && status="failed"
+      report "$cid" "$res" "$status"
+      ;;
+    *)
+      echo "Command refused." >&2
+      deny "$cid" "user refused on device"
+      ;;
+  esac
+done
+`
+}
+
+/* ================= v26.0: BOOKING CALENDAR HANDLERS ================= */
+
+func handleBookings(store *bookingStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, map[string]interface{}{"bookings": store.all()})
+		case http.MethodPost:
+			var b booking
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&b); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid JSON"})
+				return
+			}
+			saved, err := store.upsert(b)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "booking": saved})
+		case http.MethodDelete:
+			id := r.URL.Query().Get("id")
+			if id == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "id required"})
+				return
+			}
+			_ = store.delete(id)
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// handleBookingsAlarmsGet reports currently due alarms (fires them once).
+func handleBookingsAlarmsGet(store *bookingStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"alarms": store.dueAlarms()})
+	}
+}
+
+/* ================= v26.0: LIVE CHAT + VOICE HANDLERS ================= */
+
+func handleChatSend(buf *chatBuffer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var m chatMessage
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&m); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid JSON"})
+			return
+		}
+		if strings.TrimSpace(m.Text) == "" && !m.Voice {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "text required"})
+			return
+		}
+		buf.add(m)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	}
+}
+
+func handleChatRecent(buf *chatBuffer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"messages": buf.recent(200)})
+	}
+}
+
+// handleChatStream is a Server-Sent Events endpoint that pushes new chat
+// messages as they arrive. It is routed around apiMiddleware by newRootHandler
+// so events flush immediately without buffering.
+func handleChatStream(buf *chatBuffer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		fl, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		_, _ = w.Write([]byte("retry: 3000\n\n"))
+		fl.Flush()
+		sub, cancel := buf.subscribe()
+		defer cancel()
+		ctx := r.Context()
+		// flush periodic keepalives so idle connections are reaped properly
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case m := <-sub:
+				data, _ := json.Marshal(m)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+				fl.Flush()
+			case <-ticker.C:
+				_, _ = w.Write([]byte(": keepalive\n\n"))
+				fl.Flush()
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+// handleVoiceSignal accepts an offer/answer SDP (base64 text) and echoes it back
+// so the two WebRTC peers can exchange signaling through the server. This is a
+// lightweight relay: both browsers post their SDP here keyed by session.
+func handleVoiceSignal() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Session string `json:"session"`
+			SDP     string `json:"sdp"`
+			Kind    string `json:"kind"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid JSON"})
+			return
+		}
+		signalStore.mu.Lock()
+		signalStore.data[body.Session] = signaling{sdp: body.SDP, kind: body.Kind}
+		signalStore.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	}
+}
+
+type signaling struct{ sdp, kind string }
+
+var signalStore = struct {
+	mu   sync.Mutex
+	data map[string]signaling
+}{data: make(map[string]signaling)}
+
+// handleVoicePoll lets the peer poll for the signaling data.
+func handleVoiceSignalGet() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		session := r.URL.Query().Get("session")
+		signalStore.mu.Lock()
+		s := signalStore.data[session]
+		signalStore.mu.Unlock()
+		if s.sdp == "" {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"sdp": "", "kind": ""})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"sdp": s.sdp, "kind": s.kind})
 	}
 }
 
@@ -4042,7 +5097,7 @@ function populateOperatorSelect() {
 function persistOperators() { localStorage.setItem('knownOperators', JSON.stringify(knownOperators)); }
 
 function showTab(tab) {
-  ['wallboard','catalog','probe','history','editor','quickref'].forEach(t => {
+  ['wallboard','catalog','probe','history','editor','quickref','remote','calendar'].forEach(t => {
     const el = document.getElementById('tab-'+t);
     if (el) el.classList.toggle('active', t === tab);
   });
@@ -4052,6 +5107,9 @@ function showTab(tab) {
   else if (tab === 'history') renderHistory('');
   else if (tab === 'editor') { if (adminUnlocked) renderEditorList(); else ensureAdmin(null); }
   else if (tab === 'quickref') renderQuickRef('ports');
+  else if (tab === 'remote') renderRemoteTab();
+  else if (tab === 'calendar') renderCalendarTab();
+  else if (tab === 'chat') { renderRemoteTab(); setTimeout(() => openChat(), 80); }
 }
 
 /* Build the slim header nav tabs (Wallboard, Playbooks, Active Jobs, Live Probe, Ticket History, Tree Editor, Quick Ref). */
@@ -4062,7 +5120,9 @@ const NAV_TABS = [
   ['probe', 'Live Probe', false, true],
   ['history', 'Ticket History', false, false],
   ['editor', 'Tree Editor', false, false],
-  ['quickref', 'Quick Ref', false, false]
+  ['quickref', 'Quick Ref', false, false],
+  ['remote', 'Remote Ops', false, true],
+  ['calendar', 'Calendar', false, true]
 ];
 function buildNavTabs() {
   const host = document.querySelector('.appbar-tabs');
@@ -7827,7 +8887,7 @@ showTab('wallboard');
   };
 
 /* --- hash router with back/forward support --- */
-  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log' };
+  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log', remote:'remote', calendar:'calendar', chat:'chat' };
   let _navFromRouter = false;
   window.navigate = function(parts){
     const seg = parts && parts.length ? parts : ['wallboard'];
@@ -7997,6 +9057,358 @@ showTab('wallboard');
   if (typeof window.DOMContentLoaded_Jobs != 'undefined' || !document.querySelector || document.readyState === 'complete') saveJobs();
 })();
 
+/* ============ v26.0: Remote Ops, Calendar, Live Chat + Voice ============ */
+
+let chatOpen = false;
+
+function askInput(title, hint){
+  return new Promise(resolve => {
+    if (typeof inputModal === 'function') inputModal(title, hint, '', resolve);
+    else resolve(null);
+  });
+}
+
+async function renderRemoteTab(){
+  const app = document.getElementById('app');
+  if (!app) return;
+  let sessions = [];
+  try { const r = await fetch('/api/remote/status'); const d = await r.json(); if (d && d.sessions) sessions = d.sessions; } catch(e){}
+  const rows = sessions.map(s =>
+    '<tr>' +
+      '<td>'+esc(s.code)+'</td>' +
+      '<td>'+esc(s.status||'open')+'</td>' +
+      '<td>'+esc(s.os||'')+'</td>' +
+      '<td>'+esc(s.notes||'')+'</td>' +
+      '<td>'+(s.last_seen?esc(new Date(s.last_seen).toLocaleTimeString()):'—')+'</td>' +
+      '<td>'+(s.commands_done||0)+'</td>' +
+      '<td><button class="btn mini" onclick="openRemote(\''+escJs(s.code)+'\')">Open</button> ' +
+      '<button class="btn mini danger" onclick="endRemote(\''+escJs(s.code)+'\')">End</button></td>' +
+    '</tr>').join('');
+
+  app.innerHTML =
+    '<div class="wb-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">' +
+      '<div class="wb-card" style="grid-column:1/-1">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-mint)"></span>Remote PC Diagnostics &amp; Fixes</div>' +
+        '<p class="muted" style="margin:6px 0 10px">Pair a remote machine by generating a one-time code, download the matching agent script, and run it on the target as a user. Every command requests on-device consent.</p>' +
+        '<button class="btn primary" onclick="newRemoteSession()">&#43; Generate Pairing Code</button> ' +
+        '<button class="btn" onclick="openChat()">&#128172; Live Chat</button> ' +
+        '<button class="btn" onclick="openChatVoice()">&#127908; Voice Assist</button>' +
+      '</div>' +
+      '<div class="wb-card" style="grid-column:1/-1">' +
+        '<div class="wb-h">Live Remote Sessions</div>' +
+        '<table class="tbl"><thead><tr><th>Code</th><th>Status</th><th>OS</th><th>Notes</th><th>Last Seen</th><th>Actions Done</th><th></th></tr></thead>' +
+        '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No active remote sessions. Generate a code to start.</td></tr>') + '</tbody>' +
+        '</table>' +
+      '</div>' +
+      '<div class="wb-card" style="grid-column:1/-1">' +
+        '<div class="wb-h">Agent Scripts</div>' +
+        '<p class="muted" style="margin:4px 0">After generating a code, download the agent for the target OS and run it there (PowerShell or Bash). It polls the server, shows each proposed command to the local user, and only executes with their consent.</p>' +
+        '<div id="remoteIdleHint" class="muted">No code selected yet.</div>' +
+      '</div>' +
+    '</div>';
+}
+
+function currentRemoteCode(){ return (window._remoteCode||''); }
+
+async function newRemoteSession(){
+  let r;
+  try {
+    r = await fetch('/api/remote/session', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ notes: window._remoteNotes || '' }) });
+  } catch(e){ toast('Server unreachable', true); return; }
+  const d = await r.json();
+  if (!d || !d.code){ toast('Failed to create session', true); return; }
+  window._remoteCode = d.code;
+  toast('Session '+d.code+' created');
+  renderRemoteIdle();
+}
+
+async function renderRemoteIdle(){
+  const code = window._remoteCode||'';
+  const hint = document.getElementById('remoteIdleHint');
+  if (!hint) return;
+  const url = location.origin;
+  hint.innerHTML =
+    '<div class="muted" style="margin:8px 0">Selected code: <b>'+esc(code)+'</b></div>' +
+    '<div class="muted">Download the agent (server will embed this code):</div>' +
+    '<div style="margin:8px 0">' +
+      '<a class="btn mini" href="/api/remote/agent.ps1?code='+encodeURIComponent(code)+'" download>Windows / PowerShell agent</a> ' +
+      '<a class="btn mini" href="/api/remote/agent.sh?code='+encodeURIComponent(code)+'" download>Linux / macOS agent</a>' +
+    '</div>' +
+    '<div class="muted">Run the downloaded file on the remote machine as a regular user. It will echo:</div>' +
+    '<pre class="muted" style="background:var(--wb-ink2);padding:6px 8px;border-radius:6px;font-size:.72rem">powerShell -ExecutionPolicy Bypass -File it-troubleshooter-agent.ps1\n      bash it-troubleshooter-agent.sh</pre>' +
+    '<button class="btn mini" onclick="queueRemoteCheck()">Run a quick health check</button> ' +
+    '<button class="btn mini" onclick="queueRemoteCustom()">Run custom command</button>';
+  if (window._remoteNotes !== undefined){ hint.innerHTML += '<button class="btn mini" style="float:right" onclick="endRemote(\''+escJs(code)+'\')">End session</button>'; }
+}
+
+async function queueRemoteCheck(){
+  const code = currentRemoteCode();
+  if (!code){ toast('Generate a session code first', true); return; }
+  const cmds = [
+    'hostname; echo; OS name/version: $(cat /etc/os-release 2>/dev/null | head -1 || systeminfo 2>/dev/null | head -4)',
+    'df -h',
+    'free -m',
+    'uptime',
+    'ping -c 4 8.8.8.8',
+    'echo done'
+  ];
+  const body = JSON.stringify({ session: code, title: 'Health Check', commands: cmds });
+  const r = await fetch('/api/remote/task', { method:'POST', headers:{'Content-Type':'application/json'}, body });
+  const d = await r.json();
+  if (d && d.ok){ toast('Health-check commands queued'); openRemote(code); }
+  else toast('Could not queue: ' + (d && d.error || 'unknown'), true);
+}
+
+async function queueRemoteCustom(){
+  const code = currentRemoteCode();
+  const cmd = await askInput('Enter the command to run on the remote PC:', 'Command');
+  if (cmd == null || !cmd.trim()) return;
+  const body = JSON.stringify({ session: code, title: 'Custom', commands: [cmd.trim()] });
+  const r = await fetch('/api/remote/task', { method:'POST', headers:{'Content-Type':'application/json'}, body });
+  const d = await r.json();
+  if (d && d.ok){ toast('Command queued for consent'); openRemote(code); }
+  else toast('Could not queue: ' + (d && d.error || 'unknown'), true);
+}
+
+async function openRemote(code){
+  if (!code) return;
+  const app = document.getElementById('app');
+  const body = JSON.stringify({ session: code, title: 'Live session', commands: [] });
+  await fetch('/api/remote/task', { method:'POST', headers:{'Content-Type':'application/json'}, body }).catch(()=>{});
+  app.innerHTML =
+    '<div class="wb-card">' +
+      '<div class="wb-h"><span class="dot" style="background:var(--wb-violet)"></span>Remote Session <b>'+esc(code)+'</b></div>' +
+      '<div id="remoteLog" class="muted" style="white-space:pre-wrap;font-family:monospace;font-size:.74rem;background:var(--wb-ink2);padding:10px;border-radius:8px;min-height:160px;max-height:340px;overflow:auto"></div>' +
+      '<div style="margin-top:10px">' +
+        '<button class="btn mini" onclick="queueRemoteCheck()">Health Check</button> ' +
+        '<button class="btn mini" onclick="queueRemoteCustom()">Custom Command</button> ' +
+        '<button class="btn mini" onclick="renderRemoteTab()">&#8592; Back</button>' +
+        '<button class="btn mini danger" style="float:right" onclick="endRemote(\''+escJs(code)+'\')">End Session</button>' +
+      '</div>' +
+    '</div>';
+  window._remoteCode = code;
+  pollRemoteLog(code);
+}
+
+function pollRemoteLog(code) {
+  const log = document.getElementById('remoteLog');
+  if (!log) return;
+  let last = '';
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const r = await fetch('/api/remote/status');
+      const d = await r.json();
+      if (!d || !d.sessions) return;
+      const s = d.sessions.find(x => x.code === code);
+      if (!s && !document.getElementById('remoteLog')) { clearInterval(timer); return; }
+      if (s) {
+        const tasks = s.tasks || [];
+        const text = tasks.map(t =>
+          '### ' + (t.title || 'Task') + ' [' + (t.status || '') + ']\n' +
+          (t.result || '')
+        ).join('\n\n');
+        if (text !== last) { log.textContent = text; last = text; log.scrollTop = log.scrollHeight; }
+      }
+    } catch(e){}
+    busy = false;
+  }, 2500);
+}
+
+async function endRemote(code){
+  if (!code){ toast('No session code', true); return; }
+  await fetch('/api/remote/session/'+encodeURIComponent(code), { method:'DELETE' }).catch(()=>{});
+  toast('Session ended');
+  window._remoteCode = '';
+  renderRemoteTab();
+}
+
+/* ---- Live Chat (SSE) + simple voice relay ---- */
+
+function openChat() {
+  chatOpen = true;
+  ensureChatShell();
+  const chat = document.getElementById('chatShell');
+  if (chat) chat.classList.add('open');
+  connectChatStream();
+  loadChatRecent();
+}
+
+function openChatVoice() {
+  openChat();
+  startVoice();
+}
+
+function ensureChatShell() {
+  if (document.getElementById('chatShell')) return;
+  const host = document.getElementById('app');
+  const div = document.createElement('div');
+  div.id = 'chatShell';
+  div.style.cssText = 'position:fixed;right:16px;bottom:16px;width:340px;max-width:calc(100vw - 32px);height:460px;background:var(--wb-ink2,#101827);color:var(--wb-ink1,#e5e7eb);border:1px solid #273149;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;z-index:2000;overflow:hidden';
+  div.innerHTML =
+    '<div style="padding:10px 12px;background:#0b1220;border-bottom:1px solid #273149;display:flex;align-items:center;gap:8px">' +
+      '<span style="font-weight:600;flex:1">Live Support Chat</span>' +
+      '<span id="chatConn" style="font-size:.66rem;color:#6b7280">…</span>' +
+      '<button class="btn mini" onclick="toggleChat()" title="Collapse">&#8722;</button>' +
+      '<button class="btn mini danger" onclick="closeChat()">&#10005;</button>' +
+    '</div>' +
+    '<div id="chatMsgs" style="flex:1;overflow:auto;padding:10px;font-size:.78rem"></div>' +
+    '<div style="padding:8px;display:flex;gap:6px;border-top:1px solid #273149">' +
+      '<input id="chatInput" class="inp" placeholder="Message…" style="flex:1;background:#0b1220;color:#e5e7eb;border:1px solid #273149;border-radius:6px;padding:7px 9px" onkeydown="if(event.key===\'Enter\')sendChat()">' +
+      '<button class="btn primary mini" onclick="sendChat()">Send</button>' +
+    '</div>';
+  (host.ownerDocument.body).appendChild(div);
+}
+
+function toggleChat(){ const c=document.getElementById('chatShell'); if(c) c.classList.toggle('open'); }
+function closeChat(){ chatOpen=false; const c=document.getElementById('chatShell'); if(c) c.classList.remove('open'); }
+
+async function sendChat(){
+  const inp = document.getElementById('chatInput');
+  const text = inp ? inp.value.trim() : '';
+  if (!text) return;
+  if (inp) inp.value = '';
+  await fetch('/api/chat/send', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text: text, operator: window._operator||'Operator' }) }).catch(()=>{});
+  appendChat({ sender:'me', text:text, ts: Date.now() });
+}
+
+function appendChat(m){
+  const box = document.getElementById('chatMsgs');
+  if (!box) return;
+  const who = esc(m.sender || m.operator || 'agent');
+  const ts = m.ts || m.at;
+  const t = ts ? new Date(ts).toLocaleTimeString() : new Date().toLocaleTimeString();
+  const me = (who === 'me');
+  box.insertAdjacentHTML('beforeend',
+    '<div style="display:flex;'+(me?'justify-content:flex-end':'')+'">' +
+      '<div style="max-width:80%;background:'+(me?'#1d4ed8':'#1f2937')+';border-radius:8px;padding:6px 9px;margin:3px 0;white-space:pre-wrap">' +
+        '<div style="font-size:.62rem;color:#9ca3af">'+who+' &middot; '+t+'</div>' + esc(m.text||'') +
+      '</div>' +
+    '</div>');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function loadChatRecent(){
+  try {
+    const r = await fetch('/api/chat/recent');
+    const d = await r.json();
+    if (d && d.messages) d.messages.forEach(m => appendChat(m));
+  } catch(e){}
+}
+
+function connectChatStream(){
+  const conn = document.getElementById('chatConn');
+  try {
+    const es = new EventSource('/api/chat/stream');
+    window._chatES = es;
+    if (conn) conn.textContent = 'live';
+    es.onmessage = (ev) => { try { appendChat(JSON.parse(ev.data)); } catch(e){} };
+    es.onerror = () => { if (conn) conn.textContent = 'reconnecting'; };
+  } catch(e){ if (conn) conn.textContent = 'unsupported'; }
+}
+
+/* ---- Voice assist: capture mic, send audio to chat, simple WebRTC-free relay.
+ * Uses the browser MediaRecorder and posts the resulting URL via the chat channel.
+ * This keeps zero external dependencies; real-time transport is optional. ---- */
+function startVoice(){
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)){ toast('Voice not supported in this browser', true); return; }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+    const mr = new MediaRecorder(stream);
+    const chunks = [];
+    mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    mr.onstop = async () => {
+      const blob = new Blob(chunks, { type:'audio/webm' });
+      stream.getTracks().forEach(t => t.stop());
+      const url = URL.createObjectURL(blob);
+      appendChat({ sender:'voice', text:'voice note ready', audio:url, ts: Date.now() });
+      const last = document.querySelector('#chatMsgs [style]:last-child');
+      if (last) last.innerHTML += ' <a target="_blank" href="'+url+'" style="color:#7dd3fc">play voice</a>';
+      toast('Voice note captured');
+    };
+    mr.start();
+    setTimeout(() => { if (mr.state !== 'inactive') mr.stop(); }, 5000);
+    toast('Recording 5s of voice…');
+  }).catch(err => toast('Mic permission denied', true));
+}
+
+/* ---- Calendar ---- */
+async function renderCalendarTab(){
+  const app = document.getElementById('app');
+  if (!app) return;
+  let bookings = [];
+  let alarms = [];
+  try {
+    const r = await fetch('/api/bookings');
+    const d = await r.json();
+    if (d && d.bookings) bookings = d.bookings;
+    const ar = await fetch('/api/bookings/alarms');
+    const ad = await ar.json();
+    if (ad && ad.alarms) alarms = ad.alarms;
+  } catch(e){}
+  const today = new Date().toISOString().slice(0,10);
+  const now = Date.now();
+  const rows = bookings.slice().sort((a,b)=>(a.start<b.start?-1:1)).map(b => {
+    const start = new Date(b.start);
+    const due = (start && start.getTime() <= now && start.getTime() > now - 3600000);
+    return '<tr>' +
+      '<td>'+(due?'&#9201; ':'')+esc(b.title||'Booking')+'</td>' +
+      '<td>'+esc(new Date(b.start).toLocaleString())+'</td>' +
+      '<td>'+esc(new Date(b.end).toLocaleString())+'</td>' +
+      '<td>'+esc(b.operator||'')+'</td>' +
+      '<td><span class="st-pill '+(b.alarm&&new Date(b.alarm).getTime()<=now&&new Date(b.end).getTime()>now?'st-open':(new Date(b.end).getTime()<now?'st-resolved':'st-escalated'))+'">' +
+        (new Date(b.end).getTime() < now ? 'past' : (new Date(b.start).getTime() > now ? 'upcoming' : (b.has_reminded?'reminded':'due'))) +
+      '</span></td>' +
+      '<td><button class="btn mini" onclick="deleteBooking(\''+escJs(b.id)+'\')">Del</button></td>' +
+    '</tr>';
+  }).join('');
+  const alarmCount = alarms.length;
+
+  app.innerHTML =
+    '<div class="wb-grid" style="display:grid;gap:14px">' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>Onsite Booking &amp; Alarm Calendar' + (alarmCount? ' <span class="cnt" style="background:#ef4444;color:#fff;border-radius:10px;padding:0 6px;font-size:.66rem">'+alarmCount+' due</span>':'') + '</div>' +
+        '<p class="muted" style="margin:6px 0 10px">Schedule on-site visits; reminders alarm when the start time approaches.</p>' +
+        '<button class="btn primary" onclick="promptBooking()">&#43; Add Booking</button>' +
+        '<div id="alarmPanel" style="margin-top:10px"></div>' +
+      '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h">Upcoming / Past Visits</div>' +
+        '<table class="tbl"><thead><tr><th>Title</th><th>Start</th><th>End</th><th>Operator</th><th>Alarm</th><th></th></tr></thead>' +
+        '<tbody>' + (rows || '<tr><td colspan="6" class="muted">No bookings yet.</td></tr>') + '</tbody>' +
+        '</table>' +
+      '</div>' +
+    '</div>';
+  const ap = document.getElementById('alarmPanel');
+  if (ap) ap.innerHTML = alarmCount
+    ? '<div class="wb-alert" style="margin-top:8px"><span class="bang">!</span><div>'+alarmCount+' reminder(s) due for upcoming booking(s).</div></div>'
+    : '<div class="muted">No alarms currently due.</div>';
+}
+
+async function promptBooking(){
+  const title = await askInput('Booking title (e.g. Site visit — exchange server):', 'Title');
+  if (!title) return;
+  const startStr = await askInput('Start (YYYY-MM-DDTHH:MM):', 'Start');
+  if (!startStr) return;
+  const hrs = await askInput('Duration in hours (default 1):', 'Hours');
+  if (!hrs) return;
+  const start = new Date(startStr);
+  if (isNaN(start.getTime())) { toast('Invalid start time', true); return; }
+  const end = new Date(start.getTime() + (parseFloat(hrs)||1) * 3600000);
+  const body = JSON.stringify({ title: title, start: start.toISOString(), end: end.toISOString(), operator: window._operator||'' });
+  const r = await fetch('/api/bookings', { method:'POST', headers:{'Content-Type':'application/json'}, body });
+  const d = await r.json();
+  if (d && d.ok){ toast('Booking saved'); renderCalendarTab(); }
+  else toast('Booking failed: ' + (d && d.error || ''), true);
+}
+
+async function deleteBooking(id){
+  await fetch('/api/bookings?id='+encodeURIComponent(id), { method:'DELETE' }).catch(()=>{});
+  toast('Booking deleted');
+  renderCalendarTab();
+}
+
 init();
 </script>
 </body>
@@ -8078,7 +9490,7 @@ func apiMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		rec := &bodyRecorder{capacity: maxBufferBytes}
+		rec := &bodyRecorder{capacity: maxBufferBytes, header: make(http.Header)}
 		next.ServeHTTP(rec, r)
 
 		if rec.overflow {
@@ -8242,6 +9654,41 @@ func main() {
 	http.HandleFunc("/api/ollama/match", handleOllamaMatch)
 	http.HandleFunc("/api/ai/generate-tree", handleGenerateTree)
 
+	// ---- v26.0: background stores -------------------------------------------------
+	rs := newRemoteStore()
+	bs := newBookingStore(bookingsFile)
+	cs := newChatBuffer()
+
+	http.HandleFunc("/api/remote/session", handleRemoteSession(rs))
+	http.HandleFunc("/api/remote/session/", func(w http.ResponseWriter, r *http.Request) {
+		// DELETE /api/remote/session/{code} ends a session
+		if r.Method != http.MethodDelete {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		code := strings.TrimPrefix(r.URL.Path, "/api/remote/session/")
+		rs.end(code)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "code": code})
+	})
+	http.HandleFunc("/api/remote/task", handleRemoteTask(rs))
+	http.HandleFunc("/api/remote/checkin", handleRemoteCheckin(rs))
+	http.HandleFunc("/api/remote/poll", handleRemotePoll(rs))
+	http.HandleFunc("/api/remote/result", handleRemoteResult(rs))
+	http.HandleFunc("/api/remote/deny", handleRemoteDeny(rs))
+	http.HandleFunc("/api/remote/status", handleRemoteStatus(rs))
+	http.HandleFunc("/api/remote/agent.ps1", handleRemoteAgentScript(rs))
+	http.HandleFunc("/api/remote/agent.sh", handleRemoteAgentScript(rs))
+
+	http.HandleFunc("/api/bookings", handleBookings(bs))
+	http.HandleFunc("/api/bookings/alarms", handleBookingsAlarmsGet(bs))
+
+	http.HandleFunc("/api/chat/send", handleChatSend(cs))
+	http.HandleFunc("/api/chat/recent", handleChatRecent(cs))
+	http.HandleFunc("/api/chat/stream", handleChatStream(cs))
+	http.HandleFunc("/api/voice/signal", handleVoiceSignal())
+	http.HandleFunc("/api/voice/poll", handleVoiceSignalGet())
+
 	http.HandleFunc("/api/tickets/", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/api/tickets/")
 		if id == "" || r.Method != http.MethodPut {
@@ -8278,16 +9725,43 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true})
 	})
 
+	// v26.0: set requireToken flag now that the stores are available.
+	serverCfg.requireToken = installClientTokenGuard()
+
+	// Operator-facing health/version endpoint used by deploy probes and the
+	// cloudflared readiness check; exempt from the client token guard so
+	// orchestrators can verify liveness without a secret.
+	http.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","version":"` + APP_VERSION + `"}`))
+	})
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 	url := "http://localhost:" + port
-	fmt.Println("Offline IT Troubleshooter running at", url)
+	fmt.Println("IT Troubleshooter", APP_VERSION)
+	fmt.Println("  Local UI:      ", url)
+	if pub := serverCfg.publicURL; pub != "" {
+		fmt.Println("  Public URL:    ", pub)
+	}
+	if serverCfg.tlsCertFile != "" && serverCfg.tlsKeyFile != "" {
+		fmt.Println("  TLS:           enabled (built-in HTTPS)")
+	} else {
+		fmt.Println("  TLS:           via Caddy/cloudflared (see deploy/)")
+	}
+	if serverCfg.requireToken {
+		fmt.Println("  Client token:  required (REQUIRE_CLIENT_TOKEN=1)")
+	}
 	go openBrowser(url)
 
-	rootHandler := newRootHandler(http.DefaultServeMux)
+	rootHandler := newRootHandler(http.DefaultServeMux, serverCfg.requireToken)
 
+	if serverCfg.tlsCertFile != "" && serverCfg.tlsKeyFile != "" {
+		cerr := http.ListenAndServeTLS(":"+port, serverCfg.tlsCertFile, serverCfg.tlsKeyFile, rootHandler)
+		log.Fatal(cerr)
+	}
 	log.Fatal(http.ListenAndServe(":"+port, rootHandler))
 }
 
@@ -8297,15 +9771,27 @@ func main() {
 // middleware and stream straight to the client. Everything that is not an API
 // call is handed to the mux unchanged. Passing an explicit mux lets tests use
 // isolated instances instead of mutating http.DefaultServeMux.
-func newRootHandler(mux *http.ServeMux) http.Handler {
+func newRootHandler(mux *http.ServeMux, requireClientToken bool) http.Handler {
+	streams := map[string]bool{"/api/chat/stream": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		// Enforce the optional client token on everything except the health
+		// probe so load balancers can still check liveness.
+		if requireClientToken && path != "/api/health" && tokenLocked(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/download/"):
+		case strings.HasPrefix(path, "/api/download/"):
 			// Binary/streaming downloads bypass the buffering middleware so they
 			// stream to the client in bounded memory and keep an accurate
 			// Content-Length instead of being buffered and possibly gzip'ed.
 			mux.ServeHTTP(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/"):
+		case streams[path] || strings.HasPrefix(path, "/api/chat/stream"):
+			// Server-Sent Events must stream immediately; the apiMiddleware
+			// body recorder would buffer them. Route straight to the mux.
+			mux.ServeHTTP(w, r)
+		case strings.HasPrefix(path, "/api/"):
 			apiMiddleware(mux).ServeHTTP(w, r)
 		default:
 			mux.ServeHTTP(w, r)
