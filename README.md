@@ -1,9 +1,11 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v26.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v26.1)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
 A fast, zero-dependency IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
 Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) — and now optionally exposed **online over HTTPS** — and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 20,000 validated L1, L2, and L3 playbooks baked directly into the binary.
+
+**v26.1** is a polish patch that fixes the **Live Chat** box so it can be **minimized to a compact pill** (with an unread-count badge when new messages arrive) and **fully closed** (which also shuts down the underlying SSE `EventSource` so no background streams are leaked). The chat header now has high-contrast **Minimize (—)** and **Close (×)** buttons, and pressing **Esc** minimizes an open chat or closes a minimized one without disturbing an active troubleshooting session. Opening chat via `#/chat` now falls back cleanly to the Wallboard when closed.
 
 **v26.0** adds an **Online / HTTPS deployment tier**, **remote PC diagnostics & consent-gated fix running**, an **onsite booking calendar with alarms**, and **live chat + voice**. The server can now serve TLS directly (`TLS_CERT_FILE` + `TLS_KEY_FILE`), honor a public base URL and client token via `PUBLIC_URL` / `REQUIRE_CLIENT_TOKEN` / `CLIENT_TOKEN`, and ship with ready-made `deploy/Caddyfile` (automatic Let's Encrypt) and `deploy/cloudflared.yml` (Cloudflare Tunnel) configs terminating TLS and reverse-proxying to the app. The new **Remote Diagnostics** tab hands a one-time session code to any PC — a consent-gated PowerShell (`agent.ps1`) or Bash (`agent.sh`) agent polls for operator-approved diagnostic/fix commands, runs each (with the client clicking **Approve** or **Deny** per command), and streams results + machine OS / status back into the operator console. The **Calendar** tab schedules onsite visits with Reminder alarms that surface due bookings in-app. The **Chat & Voice** tab provides a WebRTC peer-to-peer voice link plus a text chat channel with live SSE streaming. All capabilities remain **zero external Go dependencies** and work fully offline on a LAN, with the online/HTTPS features being optional opt-in.
 

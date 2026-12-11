@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v26.0"
+const APP_VERSION = "v26.1"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -4606,6 +4606,34 @@ const htmlUI = `<!DOCTYPE html>
   .drawer .job .jbtn { font-size:.78rem; padding:6px 10px; border-radius:7px; border:1px solid var(--noc-border);
     background:var(--noc-panel2); color:var(--noc-text); cursor:pointer; }
 
+  /* --- Live chat floating shell: open / minimized pill / closed states --- */
+  #chatShell { transition:width .18s ease, height .18s ease, border-radius .18s ease; }
+  #chatShell.closed { display:none !important; }
+  #chatShell.chatH { display:flex; flex-direction:column; }
+  #chatShell .chatHdr { position:relative; z-index:2010; }
+  #chatShell .chBtn { background:transparent; border:none; color:#9ca3af; font-size:1.15rem; line-height:1;
+    width:28px; height:28px; border-radius:7px; cursor:pointer; display:inline-flex; align-items:center;
+    justify-content:center; padding:0; flex:0 0 auto; }
+  #chatShell .chBtn:hover { background:rgba(255,255,255,.16); color:#fff; }
+  #chatShell .chBtn.cls:hover { background:#dc2626; color:#fff; }
+  /* minimized: collapse to a compact floating pill showing an unread badge */
+  #chatShell.minimized { width:auto !important; height:auto !important; max-width:min(320px,92vw); border-radius:999px;
+    background:#0b1220; border:1px solid #273149; box-shadow:0 8px 26px rgba(0,0,0,.5); overflow:hidden; cursor:pointer; }
+  #chatShell.minimized .chatHdr,
+  #chatShell.minimized #chatBody,
+  #chatShell.minimized #chatFoot,
+  #chatShell.minimized #chatConn { display:none !important; }
+  #chatShell.minimized .chatPill { display:inline-flex; }
+  #chatShell .chatPill { display:none; align-items:center; gap:9px; color:#e5e7eb; font-weight:600; font-size:.9rem;
+    padding:10px 16px; z-index:10; }
+  #chatShell .chatPill .pillTxt { flex:0 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #chatShell .chatPill .pillPeek { color:#9ca3af; font-weight:400; font-size:.78rem; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; max-width:130px; }
+  #chatShell .chatPill .chatBadge { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto;
+    min-width:18px; height:18px; padding:0 6px; border-radius:999px; background:#16a34a; color:#fff; font-size:.72rem;
+    font-weight:700; }
+  #chatShell .chatPill .chatBadge.hidden { display:none; }
+
   /* --- Light theme override layer (applied on top of legacy hardcoded palette) --- */
   html[data-theme="light"] body { background:#f1f5f9; color:#0f172a; }
   html[data-theme="light"] .container { background:transparent; }
@@ -8992,6 +9020,12 @@ showTab('wallboard');
       if (typeof closeCheatSheet === 'function') closeCheatSheet();
       if (palOverlay && palOverlay.style.display === 'flex') closePalette();
       if (drawer && drawer.classList.contains('open')) closeDrawer();
+      // Live chat: Esc minimizes an open box, then closes a minimized one (preserves the session).
+      const _chatShell = document.getElementById('chatShell');
+      if (chatOpen && _chatShell){
+        if (_chatShell.classList.contains('minimized')) closeChat();
+        else { minimizeChat(); e.preventDefault(); }
+      }
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) e.target.blur();
       return;
     }
@@ -9060,6 +9094,8 @@ showTab('wallboard');
 /* ============ v26.0: Remote Ops, Calendar, Live Chat + Voice ============ */
 
 let chatOpen = false;
+let chatUnread = 0;
+window._chatLastText = '';
 
 function askInput(title, hint){
   return new Promise(resolve => {
@@ -9229,9 +9265,14 @@ async function endRemote(code){
 
 function openChat() {
   chatOpen = true;
+  chatUnread = 0;
+  updateChatBadge();
   ensureChatShell();
   const chat = document.getElementById('chatShell');
-  if (chat) chat.classList.add('open');
+  if (chat) {
+    chat.classList.add('open');
+    chat.classList.remove('closed', 'minimized');
+  }
   connectChatStream();
   loadChatRecent();
 }
@@ -9246,24 +9287,82 @@ function ensureChatShell() {
   const host = document.getElementById('app');
   const div = document.createElement('div');
   div.id = 'chatShell';
-  div.style.cssText = 'position:fixed;right:16px;bottom:16px;width:340px;max-width:calc(100vw - 32px);height:460px;background:var(--wb-ink2,#101827);color:var(--wb-ink1,#e5e7eb);border:1px solid #273149;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;z-index:2000;overflow:hidden';
+  div.className = 'open';
+  div.style.cssText = 'position:fixed;right:16px;bottom:16px;width:340px;max-width:calc(100vw - 32px);height:460px;background:var(--wb-ink2,#101827);color:var(--wb-ink1,#e5e7eb);border:1px solid #273149;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;z-index:2000;overflow:hidden;cursor:default';
   div.innerHTML =
-    '<div style="padding:10px 12px;background:#0b1220;border-bottom:1px solid #273149;display:flex;align-items:center;gap:8px">' +
+    '<div class="chatHdr" style="padding:10px 12px;background:#0b1220;border-bottom:1px solid #273149;display:flex;align-items:center;gap:8px">' +
       '<span style="font-weight:600;flex:1">Live Support Chat</span>' +
       '<span id="chatConn" style="font-size:.66rem;color:#6b7280">…</span>' +
-      '<button class="btn mini" onclick="toggleChat()" title="Collapse">&#8722;</button>' +
-      '<button class="btn mini danger" onclick="closeChat()">&#10005;</button>' +
+      '<button type="button" class="chBtn" onclick="minimizeChat()" aria-label="Minimize chat" title="Minimize (Esc)">&#8722;</button>' +
+      '<button type="button" class="chBtn cls" onclick="closeChat()" aria-label="Close chat" title="Close (Esc)">&#10005;</button>' +
     '</div>' +
-    '<div id="chatMsgs" style="flex:1;overflow:auto;padding:10px;font-size:.78rem"></div>' +
-    '<div style="padding:8px;display:flex;gap:6px;border-top:1px solid #273149">' +
+    '<div class="chatPill" onclick="expandChat()" role="button" aria-label="Restore chat" title="Click to restore support chat">' +
+      '<span>&#128172;</span><span class="pillTxt">Support Chat</span>' +
+      '<span id="chatPeek" class="pillPeek" style="display:none"></span>' +
+      '<span id="chatBadge" class="chatBadge hidden">0</span>' +
+    '</div>' +
+    '<div id="chatBody" style="flex:1;overflow:auto;padding:10px;font-size:.78rem"><div id="chatMsgs"></div></div>' +
+    '<div id="chatFoot" style="padding:8px;display:flex;gap:6px;border-top:1px solid #273149">' +
       '<input id="chatInput" class="inp" placeholder="Message…" style="flex:1;background:#0b1220;color:#e5e7eb;border:1px solid #273149;border-radius:6px;padding:7px 9px" onkeydown="if(event.key===\'Enter\')sendChat()">' +
-      '<button class="btn primary mini" onclick="sendChat()">Send</button>' +
+      '<button type="button" class="btn primary mini" onclick="sendChat()">Send</button>' +
     '</div>';
   (host.ownerDocument.body).appendChild(div);
 }
 
-function toggleChat(){ const c=document.getElementById('chatShell'); if(c) c.classList.toggle('open'); }
-function closeChat(){ chatOpen=false; const c=document.getElementById('chatShell'); if(c) c.classList.remove('open'); }
+function chatIsVisible(){ return chatOpen && !document.getElementById('chatShell').classList.contains('minimized'); }
+
+function minimizeChat(){
+  const c = document.getElementById('chatShell');
+  if (!c) return;
+  c.classList.add('minimized');
+  updateChatBadge();
+}
+
+function expandChat(){
+  const c = document.getElementById('chatShell');
+  if (!c) return;
+  c.classList.remove('minimized');
+  chatUnread = 0;
+  updateChatBadge();
+  const conn = document.getElementById('chatConn');
+  if (conn) conn.textContent = (window._chatES ? 'live' : '…');
+  const inp = document.getElementById('chatInput');
+  if (inp) inp.focus();
+}
+
+function toggleChat(){
+  const c = document.getElementById('chatShell');
+  if (!c) return;
+  if (c.classList.contains('minimized')) expandChat();
+  else minimizeChat();
+}
+
+function closeChat(){
+  chatOpen = false;
+  closeChatStream();
+  const c = document.getElementById('chatShell');
+  if (c){
+    c.classList.add('closed');
+    c.classList.remove('open', 'minimized');
+  }
+  // If the chat was opened directly via #/chat, fall back to the wallboard.
+  if ((location.hash || '').indexOf('#/chat') === 0 && typeof navigate === 'function'){
+    navigate(['wallboard']);
+  }
+}
+
+function updateChatBadge(){
+  const c = document.getElementById('chatShell');
+  if (!c) return;
+  const b = document.getElementById('chatBadge');
+  if (!b) return;
+  const minimized = c.classList.contains('minimized');
+  const show = minimized && chatUnread > 0;
+  b.textContent = chatUnread > 99 ? '99+' : String(chatUnread);
+  b.classList.toggle('hidden', !show);
+  const peek = document.getElementById('chatPeek');
+  if (peek) peek.style.display = (show && window._chatLastText) ? '' : 'none';
+}
 
 async function sendChat(){
   const inp = document.getElementById('chatInput');
@@ -9288,6 +9387,12 @@ function appendChat(m){
       '</div>' +
     '</div>');
   box.scrollTop = box.scrollHeight;
+  // Surface an unread badge on the minimized pill when a message arrives while not open.
+  if (!me && !chatIsVisible()){
+    chatUnread++;
+    window._chatLastText = m.text || '';
+    updateChatBadge();
+  }
 }
 
 async function loadChatRecent(){
@@ -9301,12 +9406,20 @@ async function loadChatRecent(){
 function connectChatStream(){
   const conn = document.getElementById('chatConn');
   try {
+    closeChatStream();
     const es = new EventSource('/api/chat/stream');
     window._chatES = es;
     if (conn) conn.textContent = 'live';
     es.onmessage = (ev) => { try { appendChat(JSON.parse(ev.data)); } catch(e){} };
     es.onerror = () => { if (conn) conn.textContent = 'reconnecting'; };
   } catch(e){ if (conn) conn.textContent = 'unsupported'; }
+}
+
+function closeChatStream(){
+  if (window._chatES){
+    try { window._chatES.close(); } catch(e){}
+    window._chatES = null;
+  }
 }
 
 /* ---- Voice assist: capture mic, send audio to chat, simple WebRTC-free relay.
