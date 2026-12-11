@@ -1,9 +1,11 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v21.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v22.0)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
 A fast, zero-dependency, 100% offline IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
 Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 5,000 validated L1, L2, and L3 playbooks baked directly into the binary.
+
+**v22.0** introduces a server-driven Triage UI and full GitHub Actions CI. The home/triage grid now loads playbooks directly from `/api/databank` with a 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page). CI runs `gofmt`, `go vet`, `go test -race`, and cross-platform build checks (Linux + Windows) on every push to `main` and on pull requests.
 
 Core Capabilities
 
@@ -20,6 +22,8 @@ Core Capabilities
 • Offline Field Dispatch & QR Code Sync: Print white-paper Field Dispatch Worksheets with embedded offline QR codes (GET /api/qr) for off-grid site repairs; scan the QR code upon return to jump straight to that playbook's Log Field Repair form.
 • Physical Book Publisher: Export any tier (L1, L2, L3), category, or the entire 5,000-playbook encyclopedia as a print-ready book with a cover page, auto-generated table of contents, and chapter dividers.
 • Pure Go Single-File Portability: Compiles to a ~11 MB standalone Linux binary and a standalone Windows .exe (//go:embed databank.json) requiring zero external runtimes, databases, or internet access.
+• Server-Driven Triage UI: The home grid renders playbooks directly from `/api/databank` using a 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page) with a "Searching…" status indicator. Category filtering, paging, and search are all served server-side.
+• GitHub Actions CI: `.github/workflows/ci.yml` lints (gofmt + go vet), runs the race-detector test suite (`go test -race -count=1`), and asserts cross-platform builds on every push to `main` and on pull requests.
 
 Quick Start & Deployment
 
@@ -59,9 +63,9 @@ ORG_TAGLINE
 2. Copy IT_Troubleshooter_Portable.exe onto a USB stick or offline laptop.
 3. Double-click IT_Troubleshooter_Portable.exe—it automatically starts a local server on http://127.0.0.1:8080 and opens your browser with all 5,000 playbooks ready offline.
 
-REST API (v21.0)
+REST API (v22.0)
 
-The v21.0 release adds server-side filtering, pagination, domain statistics, and conditional/compressed responses.
+The v22.0 release builds on the server-side filtering, pagination, and domain statistics introduced in v21.0, and now powers the new server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls).
 
 * GET /api/databank?category=&q=&page= — Full playbook encyclopedia as a JSON array (omit all params for the full 5,000). `category` filters by domain, `q` does free-text search (symptom, category, id, keywords, tags, commands, expected_output), and `page` returns 60 trees (1-based; out-of-range pages yield `[]`). Responses include `X-Total-Count` and `X-Total-Pages` describing the filtered result set, plus `ETag` / `Vary: Accept-Encoding` and transparent `Content-Encoding: gzip` when requested.
 * GET /api/domains — The 152 distinct playbook domains with playbook counts per domain, sorted by name (`[{"name":"...","count":50}, ...]`). Served with `ETag` and gzip support; a matching `If-None-Match` returns `304 Not Modified`.

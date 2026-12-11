@@ -31,7 +31,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v21.0"
+const APP_VERSION = "v22.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -3293,6 +3293,18 @@ const htmlUI = `<!DOCTYPE html>
   .os-lvl-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr)); gap:0.8rem; }
   .os-lvl-grid .tree-card { margin:0; }
   .center-grid .grid-tabs + .os-group:first-of-type { margin-top:0.2rem; }
+  .domain-filter-wrap { margin-bottom:0.55rem; }
+  .domain-filter-wrap label { display:block; color:#94a3b8; font-size:0.72rem; text-transform:uppercase; letter-spacing:0.05em; margin:0.85rem 0 0.35rem; }
+  .domain-filter-wrap select { margin:0; }
+  .home-loading { position:fixed; top:14px; right:18px; display:none; align-items:center; gap:8px; background:#111a2e; color:#cbd5e1; border:1px solid rgba(56,189,248,0.25); padding:7px 14px; border-radius:10px; font-size:0.8rem; z-index:1200; box-shadow:0 6px 20px rgba(0,0,0,0.35); }
+  .home-loading.show { display:flex; }
+  .home-loading::before { content:''; width:13px; height:13px; border:2px solid rgba(56,189,248,0.3); border-top-color:#38bdf8; border-radius:50%; animation:homeSpin 0.7s linear infinite; }
+  @keyframes homeSpin { to { transform:rotate(360deg); } }
+  .pager { display:flex; align-items:center; justify-content:center; gap:0.6rem; margin-top:1.1rem; padding-top:0.9rem; border-top:1px solid rgba(255,255,255,0.06); flex-wrap:wrap; }
+  .pag-btn { background:#152237; color:#cbd5e1; border:1px solid #24344d; border-radius:8px; padding:0.4rem 0.95rem; font-size:0.82rem; cursor:pointer; transition:0.15s ease; }
+  .pag-btn:hover:not(:disabled) { background:#1b2a44; border-color:#38bdf8; color:#fff; }
+  .pag-btn:disabled { opacity:0.4; cursor:not-allowed; }
+  .pag-info { color:#94a3b8; font-size:0.82rem; font-variant-numeric:tabular-nums; }
 
   /* --- Active session header toolbar (wsShell) --- */
   .ws-topbar { display:flex; align-items:center; gap:8px; margin-bottom:0.9rem; padding:0.5rem 0.9rem; background:#111a2e; border:1px solid #24344d; border-radius:10px; flex-wrap:wrap; }
@@ -3762,6 +3774,16 @@ let activeSupportLevel = 'All';
 let activeOSFamily = 'All';
 let treeViewMode = 'grid'; // 'grid' = flat cards, 'os' = OS-Family grouped tree view
 let homeQuery = '';
+// Server-side search + pagination state for the home/triage grid (v21.0 API).
+let homePage = 1;          // current page of the server-paginated result set
+let homeTotal = 0;         // X-Total-Count from /api/databank
+let homePages = 1;         // X-Total-Pages from /api/databank (fallback computed)
+let homeResults = [];      // trees on the currently loaded page
+let homeDomains = [];      // domain list + counts from /api/domains
+let homeLoading = false;   // true while a /api/databank request is in flight
+let homeAbort = null;      // AbortController used to cancel a stale request
+let homeReqGen = 0;        // monotonically increasing token; stale requests are ignored
+let _homeSearchTimer = null;
 let generatedTree = null;
 let operatorName = localStorage.getItem('operator') || '';
 let knownOperators = JSON.parse(localStorage.getItem('knownOperators') || '[]');
@@ -3800,6 +3822,11 @@ async function init() {
   if (settled[1].status === 'fulfilled') {
     try { tickets = (await settled[1].value.json()) || []; } catch (e) { tickets = []; }
   }
+  try {
+    const dr = await fetch('/api/domains');
+    const dom = await dr.json();
+    if (Array.isArray(dom)) homeDomains = dom;
+  } catch (e) { /* fall back to client-side categories() for the dropdown */ }
   populateOperatorSelect();
   loadSystemInfo();
   renderWallboard();
@@ -4164,6 +4191,10 @@ function renderHome(filter) {
              (q ? '<button type="button" class="search-clear" id="tri-search-clear" onclick="clearHomeSearch()" title="Clear search">&#10005;</button>' : '') +
              '</span>' +
              '</div>' +
+             '<div class="domain-filter-wrap">' +
+             '<label for="domain-filter">Domain Filter</label>' +
+             '<select id="domain-filter" onchange="onDomainFilter(this.value)">' + renderDomainOptions() + '</select>' +
+             '</div>' +
              '<h3 style="margin-top:0.85rem">Categories</h3>' +
              '<div class="cat-list">' +
              '<div class="cat-item' + (activeCategory === 'All' ? ' active' : '') + '" onclick="activeCategory=\'All\';renderHome(\'\')">All Playbooks<span class="n">' + databank.length + '</span></div>';
@@ -4194,7 +4225,8 @@ function renderHome(filter) {
 
   document.getElementById('app').innerHTML =
     '<div class="dash-grid">' + rail + '<div class="center-grid" id="center-grid"></div>' + right + '</div>';
-  renderHomeGrid();
+  homePage = 1;
+  loadHomePage();
   const si = document.getElementById('tri-search');
   if (si) si.focus();
 }
@@ -4360,28 +4392,22 @@ function renderHomeGrid() {
   if (!grid) return;
   const q = (homeQuery||'').toLowerCase().trim();
 
-  let pool = databank;
-  if (activeCategory !== 'All') pool = pool.filter(t => t.category === activeCategory);
+  // The center grid shows the server-paginated page from /api/databank
+  // (homeResults). Severity / support-level / OS-family remain client-side
+  // refinements applied to the currently loaded page.
+  let pool = homeResults.slice();
   if (activeSeverity !== 'All') pool = pool.filter(t => (t.severity||'').toUpperCase().indexOf(activeSeverity) === 0);
   if (activeSupportLevel !== 'All') pool = pool.filter(t => (t.support_level || 'L1-Helpdesk') === activeSupportLevel);
   if (activeOSFamily !== 'All') pool = pool.filter(t => (t.os_family || '') === activeOSFamily);
 
-  // Deep-indexed, multi-token relevance scoring with IT synonym expansion.
   const queryTokens = q ? q.split(/\s+/).filter(Boolean) : [];
-  let filtered = [];
-  if (q) {
-    const allowed = {};
-    pool.forEach(p => { allowed[p.id] = true; });
-    filtered = searchDatabank(q).filter(s => allowed[s.t.id]);
-  } else {
-    filtered = pool.map(t => ({ t: t, score: 0, deep: false }));
-  }
+  const filtered = pool.map(t => ({ t: t, score: 0, deep: false }));
 
   const viewTabs =
     '<div class="grid-tabs">' +
     '<button class="grid-tab' + (treeViewMode === 'grid' ? ' active' : '') + '" onclick="treeViewMode=\'grid\';renderHomeGrid()">&#9874; Grid View</button>' +
     '<button class="grid-tab' + (treeViewMode === 'os' ? ' active' : '') + '" onclick="treeViewMode=\'os\';renderHomeGrid()">&#128187; OS-Level Tree View</button>' +
-    '<span class="grid-count">' + filtered.length + ' playbook' + (filtered.length === 1 ? '' : 's') + '</span>' +
+    '<span class="grid-count">' + homeTotal + ' playbook' + (homeTotal === 1 ? '' : 's') + '</span>' +
     '</div>';
 
   let html = '';
@@ -4428,13 +4454,12 @@ function renderHomeGrid() {
       const t = r.t;
       const sym = highlightMatches(t.symptom, queryTokens);
       const kw = highlightMatches(((t.keywords||[]).slice(0,3).join(' · ')), queryTokens);
-      const deepBadge = r.deep ? '<span class="deep-hit" title="Matched in a CLI command or decision step">&#128269; CLI / cmd</span>' : '';
       html += '<div class="tree-card" onclick="startTree(\'' + t.id + '\')">' +
-              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + osFamilyBadge(t.os_family) + deepBadge + '</div>' +
+              '<div class="cats">' + severityBadge(t.severity) + '<span class="badge">' + esc(t.category) + '</span>' + supportLevelBadge(t.support_level) + osFamilyBadge(t.os_family) + '</div>' +
               '<h3 class="sym">' + sym + '</h3>' +
               '<div class="kw">' + kw + '</div>' +
               '<div class="tc-footer">' +
-              '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + (q && r.score > 0 ? ' &middot; relevance ' + r.score : '') + '</span>' +
+              '<span class="muted" style="font-family:monospace;font-size:0.72rem">' + esc(t.id) + '</span>' +
               '<span style="display:flex;gap:0.3rem">' +
               '<button class="gi-btn" title="Offline Field Dispatch Worksheet" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderFieldWorksheet(this.dataset.id)">&#128203; Field Sheet</button>' +
               '<button class="gi-btn" title="Step-by-step SOP / print view" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();renderSop(this.dataset.id)">&#128424; SOP</button>' +
@@ -4443,13 +4468,13 @@ function renderHomeGrid() {
     });
     if (!filtered.length) html =
       '<div class="card tree-item" style="grid-column:1/-1">' +
-      '<div class="muted">No matching trees. Generate a new playbook with the <b>Dynamic AI Playbook Generator</b> below.</div>' +
+      '<div class="muted">No matching trees' + (q ? ' for &quot;' + esc(homeQuery) + '&quot;' : '') + '. Generate a new playbook with the <b>Dynamic AI Playbook Generator</b> below.</div>' +
       '<div style="margin-top:0.7rem;display:flex;flex-wrap:wrap;gap:0.5rem">' +
       '<input type="text" id="gen-backfill" style="flex:1;min-width:200px" placeholder="Symptom / issue to generate a playbook for…" value="' + esc(homeQuery) + '">' +
       '<button class="btn-next btn-small" style="margin:0" onclick="openGenerator(document.getElementById(\'gen-backfill\').value)">&#10024; Generate Dynamic AI Playbook</button>' +
       '</div></div>';
   }
-  grid.innerHTML = viewTabs + html;
+  grid.innerHTML = viewTabs + html + renderPagination();
 }
 
 function deepBadge(deep) {
@@ -4457,9 +4482,9 @@ function deepBadge(deep) {
 }
 
 // Debounced handler bound to the search input. Updates the query in place and
-// refreshes only the center grid so the input keeps focus and cursor position.
-// The ~180ms debounce keeps the full-databank search off the per-keystroke path.
-let _homeSearchTimer = null;
+// issues a debounced server-side search so the input keeps focus and cursor
+// position. The 250ms debounce keeps per-keystroke /api/databank queries off
+// the hot path.
 function onHomeSearch(v) {
   homeQuery = v;
   const clearBtn = document.getElementById('tri-search-clear');
@@ -4468,8 +4493,9 @@ function onHomeSearch(v) {
   _homeSearchTimer = setTimeout(function () {
     const el = document.getElementById('tri-search');
     if (el && el.value !== homeQuery) return;
-    renderHomeGrid();
-  }, 180);
+    homePage = 1;
+    loadHomePage();
+  }, 250);
 }
 
 // Clears the search query and refreshes the grid, restoring input focus.
@@ -4477,10 +4503,136 @@ function clearHomeSearch() {
   homeQuery = '';
   const input = document.getElementById('tri-search');
   if (input) input.value = '';
-  renderHomeGrid();
+  homePage = 1;
+  loadHomePage();
   const clearBtn = document.getElementById('tri-search-clear');
   if (clearBtn) clearBtn.style.display = 'none';
   if (input) input.focus();
+}
+
+// Builds the options for the Domain Filter dropdown. The default option is
+// "All Domains (N)" where N is the total playbook count from the full databank;
+// the remaining options are the distinct domains and their counts from the
+// v21.0 /api/domains endpoint (falling back to client-side categories()).
+function renderDomainOptions() {
+  const total = homeDomains.length ? homeDomains.reduce(function (s, d) { return s + (d.count || 0); }, 0) : (databank.length || 0);
+  let html = '<option value="All">All Domains (' + total + ')</option>';
+  const src = homeDomains.length ? homeDomains : [];
+  const seen = {};
+  if (!src.length) {
+    const cats = categories();
+    Object.keys(cats).sort().forEach(function (c) { seen[c] = cats[c]; });
+  }
+  (src.length ? src : Object.keys(seen).map(function (c) { return { name: c, count: seen[c] }; }))
+    .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); })
+    .forEach(function (d) {
+      const nm = d.name || '';
+      const sel = activeCategory === nm ? ' selected' : '';
+      html += '<option value="' + esc(nm) + '"' + sel + '>' + esc(nm) + ' (' + (d.count || 0) + ')</option>';
+    });
+  return html;
+}
+
+// Handler for the Domain Filter dropdown. A concrete domain maps to
+// activeCategory; "All" (or an unknown value) selects the full library. The
+// whole home view is re-rendered so the category rail highlights and the
+// debounced server query reflect the new filter while keeping any query text.
+function onDomainFilter(val) {
+  const realDomains = {};
+  homeDomains.forEach(function (d) { realDomains[d.name] = true; });
+  if (!realDomains[val]) val = 'All';
+  activeCategory = val;
+  renderHome(homeQuery);
+}
+
+// Debounced trigger for a server-side /api/databank query. Non-force calls
+// (i.e. from typing) wait 250ms; navigation and filter changes pass force=true.
+let _homeLoadTimer = null;
+function loadHomePage(force) {
+  clearTimeout(_homeLoadTimer);
+  if (force) { runHomeQuery(); return; }
+  _homeLoadTimer = setTimeout(runHomeQuery, 250);
+}
+
+// Queries /api/databank?category=..&q=..&page=.. and renders the page into the
+// center grid. Uses an AbortController + monotonic generation token so a stale
+// request can never overwrite a newer one or leave the loading flag stuck.
+function runHomeQuery() {
+  const gen = ++homeReqGen;
+  if (homeAbort) homeAbort.abort();
+  const ac = new AbortController();
+  homeAbort = ac;
+  homeLoading = true;
+  setHomeLoading(true);
+
+  const params = new URLSearchParams();
+  params.set('page', String(homePage || 1));
+  if (activeCategory && activeCategory !== 'All') params.set('category', activeCategory);
+  const qTrim = (homeQuery || '').trim();
+  if (qTrim) params.set('q', qTrim);
+
+  fetch('/api/databank?' + params.toString(), { signal: ac.signal })
+    .then(function (r) {
+      const totalRaw = parseInt(r.headers.get('X-Total-Count') || '0', 10);
+      const total = isNaN(totalRaw) ? (homeTotal || 0) : totalRaw;
+      const pagesRaw = r.headers.get('X-Total-Pages');
+      let pages = 1;
+      const pagesNum = parseInt(pagesRaw || '', 10);
+      if (!isNaN(pagesNum) && pagesNum >= 1) {
+        pages = pagesNum;
+      } else {
+        pages = Math.max(1, Math.ceil(total / 60));
+      }
+      return r.json().then(function (data) { return { data: data, total: total, pages: pages }; });
+    })
+    .then(function (res) {
+      if (gen !== homeReqGen) return;
+      homeResults = Array.isArray(res.data) ? res.data : [];
+      homeTotal = res.total;
+      homePages = res.pages;
+      if (homePage > homePages) homePage = homePages || 1;
+      renderHomeGrid();
+    })
+    .catch(function () { /* stale abort or network error: keep last results */ })
+    .then(function () {
+      if (gen !== homeReqGen) return;
+      homeLoading = false;
+      homeAbort = null;
+      setHomeLoading(false);
+    });
+}
+
+// Toggles the small fixed "Searching..." spinner shown while a home-grid query
+// is in flight.
+function setHomeLoading(on) {
+  let el = document.getElementById('home-loading');
+  if (on) {
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'home-loading';
+      el.className = 'home-loading';
+      el.textContent = 'Searching\u2026';
+      document.body.appendChild(el);
+    }
+    el.classList.add('show');
+  } else if (el) {
+    el.classList.remove('show');
+  }
+}
+
+// Renders the Previous / "Page N of M" / Next pager. Falls back gracefully to
+// "Page N" when X-Total-Pages was absent and only the count was available.
+function renderPagination() {
+  if (!homeResults.length && homePage <= 1) return '';
+  const pages = homePages >= 1 ? homePages : 1;
+  const prevDisabled = homePage <= 1;
+  const nextDisabled = homePage >= pages;
+  let html = '<div class="pager">';
+  html += '<button class="pag-btn" ' + (prevDisabled ? 'disabled' : '') + ' onclick="if(!this.disabled){homePage--;loadHomePage(true)}">&#9664; Previous</button>';
+  html += '<span class="pag-info">Page ' + homePage + ' of ' + pages + '</span>';
+  html += '<button class="pag-btn" ' + (nextDisabled ? 'disabled' : '') + ' onclick="if(!this.disabled){homePage++;loadHomePage(true)}">Next &#9654;</button>';
+  html += '</div>';
+  return html;
 }
 
 // Returns the set of widgets shown in the triage right-hand rail.
