@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v24.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v25.0)
 
 A complete guide for deploying the **Offline IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, and running the standalone Windows portable executable on field laptops.
 
@@ -7,7 +7,7 @@ A complete guide for deploying the **Offline IT Operations Command Center** on L
 ## 1. System Requirements
 
 * **Server OS:** Debian 12/13, Ubuntu 22.04/24.04, or Proxmox LXC/VM (`x86_64` or `ARM64`)
-* **Hardware:** 1 vCPU, 128 MB RAM, 2 GB disk space (the v24.0 databank with 10,000 validated playbooks across 152 domains needs ~51 MB for the compiled binary plus the JSON databank)
+* **Hardware:** 1 vCPU, 256 MB RAM, 4 GB disk space (the v25.0 databank with 20,000 validated playbooks across 152 domains produces a ~95 MB release binary, which embeds the ~84 MB JSON databank)
 * **Network:** TCP port `8080` open on your local LAN (100% offline operation)
 * **Portable Field Client:** Any Windows 10/11 PC or USB flash drive
 
@@ -15,12 +15,12 @@ A complete guide for deploying the **Offline IT Operations Command Center** on L
 
 ## 2. Automated & Manual Installation Options
 
-### Option A: Automated 1-Command Linux Server Install (v24.0)
+### Option A: Automated 1-Command Linux Server Install (v25.0)
 ```bash
 # As root or with sudo
 git clone https://github.com/zahirsa2619/tech-suuport.git
 cd tech-suuport
-git fetch --tags && git checkout v24.0
+git fetch --tags && git checkout v25.0
 ./install.sh
 ```
 This script installs Go if missing, compiles the Linux binary and Windows portable executable with embedded playbooks, and sets up `/etc/systemd/system/it-troubleshooter.service` on port `8080`.
@@ -36,8 +36,8 @@ GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o IT_Troubleshooter_Portabl
 ### Option C: Portable Windows Field Laptop / USB Mode
 Download `IT_Troubleshooter_Portable.exe` from your server (`http://<SERVER_IP>:8080`) onto a USB stick or offline laptop and double-click to launch a local instance on `http://127.0.0.1:8080` with embedded playbooks.
 
-### Option D: Docker / Docker Compose (v24.0)
-The included multi-stage `Dockerfile` builds a minimal `alpine:3.20` runtime image that runs as the unprivileged `troubleshooter` user, embeds the 10,000-playbook databank, and exposes a `HEALTHCHECK` against `/api/domains`.
+### Option D: Docker / Docker Compose (v25.0)
+The included multi-stage `Dockerfile` builds a minimal `alpine:3.20` runtime image that runs as the unprivileged `troubleshooter` user, embeds the 20,000-playbook databank, and exposes a `HEALTHCHECK` against `/api/domains`.
 
 The image refuses to start with an unset `ADMIN_PIN` or the built-in default `1234`. Compose reads the required variables from `.env`, so create one first:
 ```bash
@@ -64,7 +64,7 @@ curl -s http://127.0.0.1:8080/api/domains | head -c 200
 ```
 `databank.json` is embedded in the image and served as a fallback when none exists on disk, so the container runs with no seed file.
 
-### Option E: Hardened Systemd Unit (v24.0)
+### Option E: Hardened Systemd Unit (v25.0)
 A ready-made, hardened unit file ships in `deploy/it-troubleshooter.service`. It runs under an unprivileged user with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, and more, opening a single writable `ReadWritePaths` directory for `tickets.json`/`databank.json` via `StateDirectory=it-troubleshooter`.
 
 The unit loads secrets from `EnvironmentFile=/etc/it-troubleshooter.env`. A template ships as `deploy/it-troubleshooter.env`; copy it, set a strong `ADMIN_PIN`, and tighten permissions before enabling the service.
@@ -87,20 +87,20 @@ sudo systemctl enable --now it-troubleshooter.service
 systemctl status it-troubleshooter.service
 ```
 
-### Option F: Homebrew (linuxbrew) — v24.0
+### Option F: Homebrew (linuxbrew) — v25.0
 The release Linux binary is wrapped by `packaging/homebrew/it-troubleshooter.rb`. The GitHub Actions release job stamps the real SHA-256 of the `IT_Troubleshooter` asset into a copy of the formula and attaches it as the `it-troubleshooter.rb` release asset — use that install-ready manifest rather than the templated in-repo copy:
 ```bash
-brew install https://github.com/zahirsa2619/tech-suuport/releases/download/v24.0/it-troubleshooter.rb
+brew install https://github.com/zahirsa2619/tech-suuport/releases/download/v25.0/it-troubleshooter.rb
 # or, if you mirror the formula into your own tap:
 brew tap zahirsa2619/homebrew-tech-suuport   # or `brew install ./packaging/homebrew/it-troubleshooter.rb`
 brew install it-troubleshooter
 it-troubleshooter   # serves http://127.0.0.1:8080
 ```
 
-### Option G: Scoop (Windows) — v24.0
-`packaging/scoop/it-troubleshooter.json` installs the portable Windows exe and auto-updates when a new `v$version` release tag is pushed. As with Homebrew, the release job attaches a hash-stamped `it-troubleshooter.json` asset; install from that so the checksum matches the v24.0 exe:
+### Option G: Scoop (Windows) — v25.0
+`packaging/scoop/it-troubleshooter.json` installs the portable Windows exe and auto-updates when a new `v$version` release tag is pushed. As with Homebrew, the release job attaches a hash-stamped `it-troubleshooter.json` asset; install from that so the checksum matches the v25.0 exe:
 ```powershell
-scoop install https://github.com/zahirsa2619/tech-suuport/releases/download/v24.0/it-troubleshooter.json
+scoop install https://github.com/zahirsa2619/tech-suuport/releases/download/v25.0/it-troubleshooter.json
 # Launch "IT Troubleshooter" from the Start Menu, or run in a terminal
 it_troubleshooter_portable.exe
 ```
@@ -116,17 +116,17 @@ it_troubleshooter_portable.exe
   * Logs: `journalctl -u it-troubleshooter.service -f`
   * Update: `git pull origin main && ./install.sh`
 * **Automated Tag Releases:** The GitHub Actions workflow also runs on `v*` tags. Pushing a tag cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets.
-* **Reproducible Databank:** The 10,000-playbook `databank.json` is generated from the original 5,000 trees by `build_playbooks.py` (in the repo). Run it with a backup of `databank.json` present to regenerate companions deterministically.
+* **Reproducible Databank:** The 20,000-playbook `databank.json` is generated from the original 5,000 trees by `build_playbooks.py` (in the repo). Run it with a backup of `databank.json` present to regenerate companions deterministically.
 
 ---
 
-## 4. HTTP API Reference (v24.0)
+## 4. HTTP API Reference (v25.0)
 
-The v24.0 release keeps the v23.0 API surface (`severity` and `os` server-side filters, on top of the v22.0 server-driven Triage UI: 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls) fully backward compatible. All endpoints live under `http://<SERVER_IP>:8080`. Bookmarks and favorites in v24.0 are browser-local (localStorage) and require no API changes.
+The v25.0 release keeps the API surface fully backward compatible: `severity` and `os` server-side filters, on top of the server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls). All endpoints live under `http://<SERVER_IP>:8080`. Bookmarks and favorites are browser-local (localStorage) and require no API changes.
 
 ### `/api/databank`
 
-Returns the full playbook encyclopedia as a JSON array of trees (10,000 playbooks). Omitting all query parameters returns the complete databank so existing clients keep working unchanged.
+Returns the full playbook encyclopedia as a JSON array of trees (20,000 playbooks). Omitting all query parameters returns the complete databank so existing clients keep working unchanged.
 
 Query parameters (optional, combinable):
 
@@ -148,11 +148,11 @@ Query parameters (optional, combinable):
 
 Examples:
 ```bash
-# First page of 60 playbooks, showing totals for the full 10,000
+# First page of 60 playbooks, showing totals for the full 20,000
 curl -s http://<SERVER_IP>:8080/api/databank?page=1
 
-# Last page (40 playbooks): page 167 at PAGE_SIZE = 60
-curl -s http://<SERVER_IP>:8080/api/databank?page=167
+# Last page (20 playbooks): page 334 at PAGE_SIZE = 60
+curl -s http://<SERVER_IP>:8080/api/databank?page=334
 
 # Filter by category and free-text search within it
 curl -s "http://<SERVER_IP>:8080/api/databank?category=networking&q=bgp"

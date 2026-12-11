@@ -10,14 +10,14 @@
 # release asset, which is the install-ready manifest. If you mirror this formula
 # into your own tap, replace `sha256` with the real checksum of the matching
 # `IT_Troubleshooter` asset:
-#   curl -L -o IT_Troubleshooter https://github.com/zahirsa2619/tech-suuport/releases/download/v24.0/IT_Troubleshooter
+#   curl -L -o IT_Troubleshooter https://github.com/zahirsa2619/tech-suuport/releases/download/v25.0/IT_Troubleshooter
 #   shasum -a 256 IT_Troubleshooter
 
 class ItTroubleshooter < Formula
   desc "Offline IT Operations Command Center (triage, field dispatch, ticketing)"
   homepage "https://github.com/zahirsa2619/tech-suuport"
-  url "https://github.com/zahirsa2619/tech-suuport/releases/download/v24.0/IT_Troubleshooter"
-  version "24.0"
+  url "https://github.com/zahirsa2619/tech-suuport/releases/download/v25.0/IT_Troubleshooter"
+  version "25.0"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
   depends_on :linux

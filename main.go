@@ -31,7 +31,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v24.0"
+const APP_VERSION = "v25.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -989,7 +989,8 @@ func normalizeSupportLevel(level string) string {
 // databankRespCache caches the canonical full-databank response data: the
 // parsed []Tree slice, the pre-marshaled raw/gzip JSON, and the ETag, keyed on
 // the databank.json modification time. The databank is a large static file
-// (~22 MB); caching its parsed slice, hash and compressed bytes avoids re-reading,
+// (~84 MB at 20,000 playbooks); caching its parsed slice, hash and compressed
+// bytes avoids re-reading,
 // re-unmarshaling and re-compressing it on every /api/databank request.
 type databankRespCache struct {
 	mu      sync.Mutex
@@ -1159,7 +1160,7 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 
 	// All filtered (?category=, ?severity=, ?os=, ?q=) and paginated (?page=)
 	// requests reuse the
-	// cached parsed []Tree slice when available, avoiding a ~22 MB re-read and
+	// cached parsed []Tree slice when available, avoiding an ~84 MB re-read and
 	// re-unmarshal of databank.json on every request.
 	cached, ok := databankCache.treesNow(r)
 	if !ok {
@@ -8018,7 +8019,7 @@ func openBrowser(url string) {
 // middleware in rootHandler, so this cap guards against pathological responses
 // rather than serving large payloads. When the cap is exceeded the middleware
 // responds 413 so an attacker cannot force unbounded memory growth.
-const maxBufferBytes = 32 << 20 // 32 MiB
+const maxBufferBytes = 128 << 20 // 128 MiB
 
 // bodyRecorder buffers a downstream response so the middleware can compute a
 // stable ETag (hash of the body) and, when requested, re-emit the body
@@ -8066,7 +8067,7 @@ func apiMiddleware(next http.Handler) http.Handler {
 		// Fast path: the full-databank GET (no page/category/severity/os/q filters) is a
 		// large static response whose hash and gzip bytes are cached by mtime.
 		// Serving from the cache avoids re-buffering, re-hashing and re-gzip of
-		// the ~22 MB body on every request.
+		// the ~84 MB body on every request.
 		if r.Method == http.MethodGet && r.URL.Path == "/api/databank" &&
 			r.URL.Query().Get("page") == "" &&
 			r.URL.Query().Get("category") == "" &&

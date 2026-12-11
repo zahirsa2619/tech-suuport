@@ -45,12 +45,12 @@ func decodeTrees(t *testing.T, body []byte) []Tree {
 
 // seedDatabankCache builds a fresh snapshot from the real databank.json and
 // swaps it into the package-global databankCache. This lets HTTP fast-path and
-// handler tests reuse the cached parsed slice instead of re-reading 22 MB.
+// handler tests reuse the cached parsed slice instead of re-reading 84 MB.
 // It t.Fatals if databank.json cannot be parsed as a structured tree array.
 func seedDatabankCache(t *testing.T) snapshot {
 	t.Helper()
 	// Reuse an already-fresh global cache so multiple tests don't each re-read
-	// and re-gzip the ~22 MB databank. load() only rebuilds when the file mtime
+	// and re-gzip the ~84 MB databank. load() only rebuilds when the file mtime
 	// changed or the cache is empty.
 	if s := databankCache.load(); s.ok {
 		return s
@@ -172,14 +172,22 @@ func TestDatabankJSONInvariant(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("databank.json is empty")
 	}
-	// v23 release target: exactly 10,000 playbooks in the bundled databank.
-	const wantPlaybooks = 10000
+	// v25 release target: exactly 20,000 playbooks in the bundled databank.
+	const wantPlaybooks = 20000
 	if len(all) != wantPlaybooks {
 		t.Errorf("databank.json has %d playbooks, want %d", len(all), wantPlaybooks)
 	}
 	wantPages := (wantPlaybooks + PAGE_SIZE - 1) / PAGE_SIZE
 	if wantPages < 2 {
 		t.Fatalf("expected playbook count %d must span multiple pages at PAGE_SIZE=%d", wantPlaybooks, PAGE_SIZE)
+	}
+	// At PAGE_SIZE=60, 20,000 playbooks span exactly 334 pages: 333 full pages
+	// plus a 20-item final page (334*60 - 20,000 = 20 items on the last page).
+	if wantPages != 334 {
+		t.Errorf("expected %d pages at PAGE_SIZE=%d, want 334", wantPages, PAGE_SIZE)
+	}
+	if PAGE_SIZE == 60 && len(all)%PAGE_SIZE != 20 {
+		t.Errorf("databank.json page remainder at PAGE_SIZE=60 should be 20, got %d", len(all)%PAGE_SIZE)
 	}
 	ids := make(map[string]struct{}, len(all))
 	categories := make(map[string]struct{})
@@ -785,7 +793,7 @@ func TestGetDomains(t *testing.T) {
 }
 
 // TestBodyRecorderOverflow verifies the 413 overflow boundary using a small,
-// synthetic capacity and payload so no 22 MB fixture is needed.
+// synthetic capacity and payload so no full-size fixture is needed.
 func TestBodyRecorderOverflow(t *testing.T) {
 	t.Run("stays under capacity", func(t *testing.T) {
 		br := &bodyRecorder{capacity: 10}
