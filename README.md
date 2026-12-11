@@ -1,15 +1,15 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v22.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v23.0)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
 A fast, zero-dependency, 100% offline IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
-Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 5,000 validated L1, L2, and L3 playbooks baked directly into the binary.
+Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 10,000 validated L1, L2, and L3 playbooks baked directly into the binary.
 
-**v22.0** introduces a server-driven Triage UI and full GitHub Actions CI. The home/triage grid now loads playbooks directly from `/api/databank` with a 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page). CI runs `gofmt`, `go vet`, `go test -race`, and cross-platform build checks (Linux + Windows) on every push to `main` and on pull requests.
+**v23.0** doubles the on-disk playbook library from 5,000 to 10,000 (5,000 structurally-valid companion playbooks generated from the original trees by `build_playbooks.py` and embedded via `databank.json`), and adds two new server-side databank filters — `?severity=` (e.g. `P1`) and `?os=` (e.g. `windows`) — alongside the existing `?category=`/`?q=` filters. The Triage UI gains one-click terminal command copy, one-click JSON / Markdown runbook export of the current filtered set, and a 3-tier filter bar (Category / Severity / OS Family). Release binaries are now produced automatically: pushing a `v*` tag triggers the GitHub Actions `release` job, which cross-compiles and uploads both `IT_Troubleshooter` and `IT_Troubleshooter_Portable.exe` as release assets.
 
 Core Capabilities
 
-• 5,000 Validated Enterprise Playbooks across 152 Domains: Structured across L1 Helpdesk, L2 Systems & Network Admin, and L3 Principal Architect / SRE tiers covering Windows, Linux, Proxmox/VMware, Kubernetes, Networking/BGP/Firewalls, Active Directory, Cloud, Storage/SAN, Databases, macOS/MDM, VoIP/AV, Security/SOC, and Disaster Recovery.
+• 10,000 Validated Enterprise Playbooks across 152 Domains: Structured across L1 Helpdesk, L2 Systems & Network Admin, and L3 Principal Architect / SRE tiers covering Windows, Linux, Proxmox/VMware, Kubernetes, Networking/BGP/Firewalls, Active Directory, Cloud, Storage/SAN, Databases, macOS/MDM, VoIP/AV, Security/SOC, and Disaster Recovery. The v23.0 library doubles the original 5,000 with structurally-valid companion playbooks (reproducible via `build_playbooks.py`).
 • CompTIA Tech+ 6-Step Enforcement: Every diagnostic session walks operators through:
 	1. Identify the Problem (intake checklist, recent changes, data backup verification)
 	2. Establish a Theory of Probable Cause (obvious-first checks)
@@ -20,10 +20,11 @@ Core Capabilities
 • 3-Column Interactive NOC Wallboard (#/wallboard): Real-time Bento dashboard with clickable domain coverage bars, semi-circular SVG telemetry gauges, L1/L2/L3 tier launchers, High-Priority P1 incident quick-launchers, live ticket/job queue, technician leaderboard, and inline network probe.
 • Multi-Page Hash Routing & Multi-Job Park/Resume: Juggle multiple calls simultaneously—park an active diagnostic session, handle an urgent call, and resume at the exact node and scratchpad state (persisted in localStorage).
 • Offline Field Dispatch & QR Code Sync: Print white-paper Field Dispatch Worksheets with embedded offline QR codes (GET /api/qr) for off-grid site repairs; scan the QR code upon return to jump straight to that playbook's Log Field Repair form.
-• Physical Book Publisher: Export any tier (L1, L2, L3), category, or the entire 5,000-playbook encyclopedia as a print-ready book with a cover page, auto-generated table of contents, and chapter dividers.
-• Pure Go Single-File Portability: Compiles to a ~11 MB standalone Linux binary and a standalone Windows .exe (//go:embed databank.json) requiring zero external runtimes, databases, or internet access.
-• Server-Driven Triage UI: The home grid renders playbooks directly from `/api/databank` using a 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page) with a "Searching…" status indicator. Category filtering, paging, and search are all served server-side.
-• GitHub Actions CI: `.github/workflows/ci.yml` lints (gofmt + go vet), runs the race-detector test suite (`go test -race -count=1`), and asserts cross-platform builds on every push to `main` and on pull requests.
+• Physical Book Publisher: Export any tier (L1, L2, L3), category, or the entire 10,000-playbook encyclopedia as a print-ready book with a cover page, auto-generated table of contents, and chapter dividers.
+• Pure Go Single-File Portability: Compiles to a single ~51 MB standalone Linux binary and a standalone Windows .exe (//go:embed databank.json) requiring zero external runtimes, databases, or internet access.
+• Server-Driven Triage UI: The home grid renders playbooks directly from `/api/databank` using 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page) with a "Searching…" status indicator. v23.0 adds a 3-tier Filter bar (Category / Severity / OS Family) so operators can narrow by `severity` (P1–P4) and OS family (`os`). Category, severity, OS, paging, and search are all served server-side.
+• One-Click Command Copy + Runbook Export: Every terminal command block is copied to the clipboard with a single click. The grid's one-click `JSON` and `Runbook (MD)` buttons export the current filtered playbook set (full match set, not just the visible page) as downloadable JSON or a formatted Markdown runbook with intake steps, common diagnostics, and the full decision tree.
+• GitHub Actions CI + Automated Tag Releases: `.github/workflows/ci.yml` lints (gofmt + go vet), runs the race-detector test suite (`go test -race -count=1`), and asserts cross-platform builds on every push to `main` and on pull requests. Pushing a `v*` tag additionally triggers the `release` job, which cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets with generated release notes.
 
 Quick Start & Deployment
 
@@ -36,7 +37,7 @@ bash
 gofmt -w main.go && go vet ./...
 go build -ldflags="-s -w" -o IT_Troubleshooter .
 
-# Cross-compile standalone Windows portable executable (5,000 playbooks embedded)
+# Cross-compile standalone Windows portable executable (10,000 playbooks embedded)
 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o IT_Troubleshooter_Portable.exe .
 
 # Manage the systemd service
@@ -61,13 +62,13 @@ ORG_TAGLINE
 
 1. Click Download Windows .exe in the web UI toolbar (or download from http://<SERVER_IP>:8080/api/download/windows-exe).
 2. Copy IT_Troubleshooter_Portable.exe onto a USB stick or offline laptop.
-3. Double-click IT_Troubleshooter_Portable.exe—it automatically starts a local server on http://127.0.0.1:8080 and opens your browser with all 5,000 playbooks ready offline.
+3. Double-click IT_Troubleshooter_Portable.exe—it automatically starts a local server on http://127.0.0.1:8080 and opens your browser with all 10,000 playbooks ready offline.
 
-REST API (v22.0)
+REST API (v23.0)
 
-The v22.0 release builds on the server-side filtering, pagination, and domain statistics introduced in v21.0, and now powers the new server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls).
+The v23.0 release adds `severity` and `os` server-side filters to the databank API (powering the new Filter bar and the one-click JSON / Markdown export), on top of the v22.0 server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls).
 
-* GET /api/databank?category=&q=&page= — Full playbook encyclopedia as a JSON array (omit all params for the full 5,000). `category` filters by domain, `q` does free-text search (symptom, category, id, keywords, tags, commands, expected_output), and `page` returns 60 trees (1-based; out-of-range pages yield `[]`). Responses include `X-Total-Count` and `X-Total-Pages` describing the filtered result set, plus `ETag` / `Vary: Accept-Encoding` and transparent `Content-Encoding: gzip` when requested.
+* GET /api/databank?category=&severity=&os=&q=&page= — Full playbook encyclopedia as a JSON array (omit all params for the full 10,000). `category` filters by domain (case-insensitive exact match); `severity` filters by serverity prefix (e.g. `P1` matches `P1-Critical`); `os` filters by OS-family substring (e.g. `windows`, `linux`); `q` does free-text search (symptom, category, id, keywords, tags, commands, expected_output); and `page` returns 60 trees (1-based; out-of-range pages yield `[]`, with `PAGE_SIZE = 60` spanning 167 pages for the full library). Responses include `X-Total-Count` and `X-Total-Pages` describing the filtered result set, plus `ETag` / `Vary: Accept-Encoding` and transparent `Content-Encoding: gzip` when requested.
 * GET /api/domains — The 152 distinct playbook domains with playbook counts per domain, sorted by name (`[{"name":"...","count":50}, ...]`). Served with `ETag` and gzip support; a matching `If-None-Match` returns `304 Not Modified`.
 * ETag / Gzip — All API responses carry an `ETag` (SHA-256 of the body). With `Accept-Encoding: gzip` the body is served `Content-Encoding: gzip`; a matching `If-None-Match` gets `304 Not Modified`.
 
@@ -77,7 +78,7 @@ Operator How-To Guide
 1. Navigating the Command Center
 
 • Return Home Anytime: Click the Organization Logo / Brand in the top-left corner from any screen to jump back to the 3-Column NOC Wallboard (#/wallboard).
-• Spotlight Command Palette (Ctrl + K): Press Ctrl + K (or Cmd + K) from anywhere in the app to search across all 5,000 playbooks, resume parked jobs, or jump to tools using arrow keys + Enter.
+• Spotlight Command Palette (Ctrl + K): Press Ctrl + K (or Cmd + K) from anywhere in the app to search across all 10,000 playbooks, resume parked jobs, or jump to tools using arrow keys + Enter.
 • Theme Switcher: Click the Sun / Moon icon in the top-right header to toggle between Midnight NOC (dark wallboard) and Daylight Operations (light mode).
 • Select Operator Profile: Choose your technician name in the operator selector bar so all completed tickets and leaderboard stats are credited automatically.
 
@@ -85,10 +86,10 @@ Operator How-To Guide
 
 1. Find the Issue:
 	• Click any Domain Bar, L1/L2/L3 Tier Tile, or P1 Critical Runbook directly on the Wallboard, OR
-	• Open the Playbooks (5,000) tab (#/catalog) and type keywords, symptoms, or CLI commands (e.g., slow wifi, bsod, kubectl crashloop, kerberos). Search supports multi-word matching, hyphens/synonyms, and deep CLI command indexing.
+	• Open the Playbooks (10,000) tab (#/catalog) and type keywords, symptoms, or CLI commands (e.g., slow wifi, bsod, kubectl crashloop, kerberos). Search supports multi-word matching, hyphens/synonyms, and deep CLI command indexing.
 2. Step 1 — Intake & Safety: Review the intake questions with the user and verify data backups before clicking Confirm Intake & Start Diagnosis.
 3. Steps 2–4 — Diagnose & Remediate:
-	• Follow the diagnostic prompt and click Copy on any terminal command block to paste it into your shell.
+	• Follow the diagnostic prompt and click the one-click Copy icon on any terminal command block to paste it straight into your shell.
 	• Answer using the buttons or Keyboard Shortcuts:
 		• Y = YES
 		• N = NO
@@ -102,13 +103,20 @@ Operator How-To Guide
 		• If escalated, click Copy Escalation Handoff Packet to copy a structured Tier-2/Tier-3 handoff summary.
 		• Click Print Full Diagnostic Report (PDF) to generate a clean, white-paper signed PDF transcript.
 
-3. Juggling Multiple Calls (Park & Resume Jobs)
+3. Filtering, One-Click Copy & Runbook Export on the Triage Grid
+
+• Filter Bar: Use the Category / Severity / OS Family dropdowns on the home grid to narrow the library server-side (e.g. Severity = P1, OS Family = Windows). Filtering is reflected in the "Page N of M" controls and X-Total headers.
+• One-Click Copy: Click the copy icon on any terminal command block to copy it to the clipboard in a single click—no selection needed.
+• Export Current Filtered Set: Click the JSON or Runbook (MD) button above the grid to download the full set of playbooks matching the current filters (not just the visible page). The Markdown runbook includes each playbook's category, severity, OS family, support level, intake steps, common diagnostics, and the complete decision tree.
+• Debounced Live Search: Type in the search box to instantly filter by symptom, category, id, keywords, tags, commands, or expected output.
+
+4. Juggling Multiple Calls (Park & Resume Jobs)
 
 • If an urgent call arrives mid-diagnosis, click Park / Switch Job inside the workspace.
 • Your session is saved automatically in Active Jobs in the top bar with its elapsed timer and current step (Step 3/6).
 • Click Active Jobs anytime to resume a parked session right at the exact node and notes where you left off.
 
-4. Offline Field Dispatch & QR Code Journal Sync
+5. Offline Field Dispatch & QR Code Journal Sync
 
 Use this workflow when repairing physical hardware in server rooms or remote sites with no laptop or network access:
 1. Before Leaving (Pre-Print Paper Worksheet):
@@ -118,9 +126,9 @@ Use this workflow when repairing physical hardware in server rooms or remote sit
 3. Back at Base (Sync to System Journal):
 	• Scan the QR Code on your paper sheet with your phone/scanner (or open #/field-log/<ID>).
 	• Tick the nodes you followed on paper, enter the Site / Asset Tag, Parts Replaced, and Field Notes, and click Save to Ticket Journal.
-	• If you discovered a brand-new fix on site, select Resolved - New Solution Discovered and click Promote New Solution to Permanent Library to add it to the 5,000+ playbook database.
+	• If you discovered a brand-new fix on site, select Resolved - New Solution Discovered and click Promote New Solution to Permanent Library to add it to the 10,000-playbook database.
 
-5. Using Built-In Diagnostic & Reference Tools
+6. Using Built-In Diagnostic & Reference Tools
 
 • Live Probe (#/probe): Run real-time DNS lookups, reachability checks, and TCP port scans (22, 80, 443, 445, 3389, etc.) against any internal host and attach results directly to your active ticket.
 • IT Quick Reference (#/reference): Offline cheat sheets for common TCP/UDP ports, Windows BSOD & HTTP status codes, BIOS/UEFI POST beep/LED patterns, an IPv4 Subnet / VLSM Calculator, and a Base64 / URL / JWT Decoder.
@@ -131,5 +139,5 @@ Administrator Guide (PIN-Protected)
 Click Branding, Tree Editor, or Import Runbooks and enter your ADMIN_PIN (default 1234) to manage the knowledge base:
 • Visual Tree Editor (#/editor): Create new L1/L2/L3 playbooks or edit existing nodes visually. Every save is graph-validated (checking for orphan nodes or broken links), backed up automatically to ./backups/, and committed to Git.
 • Import Runbooks (JSON & Markdown): Drag and drop external .json playbook packs or standard vendor .md troubleshooting guides. The built-in parser converts Markdown headings and fenced ``` code blocks into valid CompTIA Tech+ trees with a live preview before importing.
-• Export Printable Book: Generate a boundable white-paper PDF manual filtered by Support Tier (L1, L2, L3), Category, or the Full 5,000-Playbook Encyclopedia complete with cover page and table of contents.
+• Export Printable Book: Generate a boundable white-paper PDF manual filtered by Support Tier (L1, L2, L3), Category, or the Full 10,000-Playbook Encyclopedia complete with cover page and table of contents.
 • Custom Branding: Set your organization name, tagline, and header emblem text without recompiling.

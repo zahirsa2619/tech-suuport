@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v22.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v23.0)
 
 A complete guide for deploying the **Offline IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, and running the standalone Windows portable executable on field laptops.
 
@@ -7,7 +7,7 @@ A complete guide for deploying the **Offline IT Operations Command Center** on L
 ## 1. System Requirements
 
 * **Server OS:** Debian 12/13, Ubuntu 22.04/24.04, or Proxmox LXC/VM (`x86_64` or `ARM64`)
-* **Hardware:** 1 vCPU, 128 MB RAM, 100 MB disk space (the v22.0 databank with 5,000 validated playbooks across 152 domains needs ~45 MB for the compiled binary plus the JSON databank)
+* **Hardware:** 1 vCPU, 128 MB RAM, 2 GB disk space (the v23.0 databank with 10,000 validated playbooks across 152 domains needs ~51 MB for the compiled binary plus the JSON databank)
 * **Network:** TCP port `8080` open on your local LAN (100% offline operation)
 * **Portable Field Client:** Any Windows 10/11 PC or USB flash drive
 
@@ -15,12 +15,12 @@ A complete guide for deploying the **Offline IT Operations Command Center** on L
 
 ## 2. Automated & Manual Installation Options
 
-### Option A: Automated 1-Command Linux Server Install (v22.0)
+### Option A: Automated 1-Command Linux Server Install (v23.0)
 ```bash
 # As root or with sudo
 git clone https://github.com/zahirsa2619/tech-suuport.git
 cd tech-suuport
-git fetch --tags && git checkout v22.0
+git fetch --tags && git checkout v23.0
 ./install.sh
 ```
 This script installs Go if missing, compiles the Linux binary and Windows portable executable with embedded playbooks, and sets up `/etc/systemd/system/it-troubleshooter.service` on port `8080`.
@@ -46,22 +46,26 @@ Download `IT_Troubleshooter_Portable.exe` from your server (`http://<SERVER_IP>:
   * Status: `systemctl status it-troubleshooter.service`
   * Logs: `journalctl -u it-troubleshooter.service -f`
   * Update: `git pull origin main && ./install.sh`
+* **Automated Tag Releases:** The GitHub Actions workflow also runs on `v*` tags. Pushing a tag cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets.
+* **Reproducible Databank:** The 10,000-playbook `databank.json` is generated from the original 5,000 trees by `build_playbooks.py` (in the repo). Run it with a backup of `databank.json` present to regenerate companions deterministically.
 
 ---
 
-## 4. HTTP API Reference (v22.0)
+## 4. HTTP API Reference (v23.0)
 
-The v22.0 release builds on server-side filtering, pagination, and domain statistics to power the new server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls). All endpoints live under `http://<SERVER_IP>:8080`.
+The v23.0 release adds `severity` and `os` server-side filters on top of the v22.0 server-driven Triage UI (152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls). All endpoints live under `http://<SERVER_IP>:8080`.
 
 ### `/api/databank`
 
-Returns the full playbook encyclopedia as a JSON array of trees (5,000 playbooks). Omitting all query parameters returns the complete databank so existing clients keep working unchanged.
+Returns the full playbook encyclopedia as a JSON array of trees (10,000 playbooks). Omitting all query parameters returns the complete databank so existing clients keep working unchanged.
 
 Query parameters (optional, combinable):
 
 | Parameter  | Description |
 |-----------|-------------|
 | `category` | Exact, case-insensitive match on the playbook's domain/category |
+| `severity` | Prefix match on the severity code (e.g. `P1` matches `P1-Critical`) |
+| `os`       | Substring match on the OS family (e.g. `windows`, `linux`) |
 | `q`        | Free-text search across symptom, category, id, keywords, tags, commands, and expected output |
 | `page`     | 1-based page number; returns `PAGE_SIZE` (60) trees and sets the total-count headers |
 
@@ -69,17 +73,23 @@ Query parameters (optional, combinable):
 
 | Header | Description |
 |--------|-------------|
-| `X-Total-Count` | Total number of playbooks after any `category`/`q` filter |
+| `X-Total-Count` | Total number of playbooks after any `category`/`severity`/`os`/`q` filter |
 | `X-Total-Pages` | Number of pages for the filtered result set |
 | `ETag` + `Vary: Accept-Encoding` | Conditionally serve and, when the client sends `Accept-Encoding: gzip`, transparently `Content-Encoding: gzip` |
 
 Examples:
 ```bash
-# First page of 60 playbooks, showing totals for the full 5,000
+# First page of 60 playbooks, showing totals for the full 10,000
 curl -s http://<SERVER_IP>:8080/api/databank?page=1
+
+# Last page (40 playbooks): page 167 at PAGE_SIZE = 60
+curl -s http://<SERVER_IP>:8080/api/databank?page=167
 
 # Filter by category and free-text search within it
 curl -s "http://<SERVER_IP>:8080/api/databank?category=networking&q=bgp"
+
+# Filter by severity prefix and OS family, then page the result
+curl -s "http://<SERVER_IP>:8080/api/databank?severity=P1&os=windows&page=1"
 
 # Confirm gzip + ETag on the full databank
 curl -sI -H "Accept-Encoding: gzip" http://<SERVER_IP>:8080/api/databank

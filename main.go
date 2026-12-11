@@ -31,7 +31,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v22.0"
+const APP_VERSION = "v23.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -1112,7 +1112,7 @@ func (b *databankRespCache) load() snapshot {
 // (ETag + Cache-Control no-cache + Vary, an If-None-Match-driven 304, and gzip
 // when the client requests it), refreshing the cache from disk if the databank
 // file changed. It reports whether it handled the request so the caller can
-// fall through to buffering. Eligibility for the fast path (no page/category/q,
+// fall through to buffering. Eligibility for the fast path (no page/category/severity/os/q,
 // GET, exact path) is verified by apiMiddleware before this is called. All disk
 // I/O and compression happen before the response is written to the socket.
 func (b *databankRespCache) serve(w http.ResponseWriter, r *http.Request) bool {
@@ -1157,7 +1157,8 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 	dbMu.RLock()
 	defer dbMu.RUnlock()
 
-	// All filtered (?category=, ?q=) and paginated (?page=) requests reuse the
+	// All filtered (?category=, ?severity=, ?os=, ?q=) and paginated (?page=)
+	// requests reuse the
 	// cached parsed []Tree slice when available, avoiding a ~22 MB re-read and
 	// re-unmarshal of databank.json on every request.
 	cached, ok := databankCache.treesNow(r)
@@ -1183,7 +1184,7 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 		cached = trees
 	}
 
-	// Apply server-side filters (?category= and ?q=) before pagination.
+	// Apply server-side filters (?category=, ?severity=, ?os=, ?q=) before pagination.
 	rows := filterDatabank(cached, r)
 
 	// Only a well-formed positive page triggers pagination; empty, malformed,
@@ -1232,22 +1233,34 @@ func databankPage(r *http.Request) (page int, present bool) {
 	return n, true
 }
 
-// filterDatabank applies the optional ?category= (exact, case-insensitive) and
-// ?q= (free-text) filters to a databank slice. When neither filter is present
-// the input slice is returned unchanged. The ?q= matcher scans symptom,
-// category, id, keywords, tags, commands and expected_output.
+// filterDatabank applies the optional ?category= (exact, case-insensitive),
+// ?severity= (prefix match on the severity code, e.g. "P1"), ?os= (substring
+// match on the OS family, e.g. "windows" or "linux") and ?q= (free-text)
+// filters to a databank slice. When no filter is present the input slice is
+// returned unchanged. The ?q= matcher scans symptom, category, id, keywords,
+// tags, commands and expected_output.
 func filterDatabank(trees []Tree, r *http.Request) []Tree {
 	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	severity := strings.TrimSpace(r.URL.Query().Get("severity"))
+	os := strings.TrimSpace(r.URL.Query().Get("os"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if category == "" && q == "" {
+	if category == "" && severity == "" && os == "" && q == "" {
 		return trees
 	}
 	category = strings.ToLower(category)
+	severity = strings.ToLower(severity)
+	os = strings.ToLower(os)
 	q = strings.ToLower(q)
 
 	keep := make([]Tree, 0, len(trees))
 	for _, t := range trees {
 		if category != "" && strings.ToLower(t.Category) != category {
+			continue
+		}
+		if severity != "" && !strings.HasPrefix(strings.ToLower(t.Severity), severity) {
+			continue
+		}
+		if os != "" && !strings.Contains(strings.ToLower(t.OSFamily), os) {
 			continue
 		}
 		if q != "" && !treeMatches(t, q) {
@@ -4408,6 +4421,10 @@ function renderHomeGrid() {
     '<button class="grid-tab' + (treeViewMode === 'grid' ? ' active' : '') + '" onclick="treeViewMode=\'grid\';renderHomeGrid()">&#9874; Grid View</button>' +
     '<button class="grid-tab' + (treeViewMode === 'os' ? ' active' : '') + '" onclick="treeViewMode=\'os\';renderHomeGrid()">&#128187; OS-Level Tree View</button>' +
     '<span class="grid-count">' + homeTotal + ' playbook' + (homeTotal === 1 ? '' : 's') + '</span>' +
+    '<span class="grid-export">' +
+    '<button class="gi-btn" title="Export the current filtered playbook set as JSON" onclick="exportFiltered(\'json\')">&#11015; JSON</button>' +
+    '<button class="gi-btn" title="Export the current filtered playbook set as a Markdown runbook" onclick="exportFiltered(\'md\')">&#11015; Runbook (MD)</button>' +
+    '</span>' +
     '</div>';
 
   let html = '';
@@ -4989,6 +5006,98 @@ function downloadBlob(content, filename, mime) {
   a.href = url; a.download = filename;
   document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 400);
+}
+
+// Export the current filtered playbook set. The filters mirror what the Triage
+// grid is showing (category / severity / OS family / free-text query) but the
+// export fetches the FULL matching set from the server (no page), so runbooks
+// include every matching playbook, not just the visible page.
+function exportFiltered(kind) {
+  const params = new URLSearchParams();
+  if (activeCategory && activeCategory !== 'All') params.set('category', activeCategory);
+  if (activeSeverity && activeSeverity !== 'All') params.set('severity', activeSeverity);
+  if (activeOSFamily && activeOSFamily !== 'All') params.set('os', activeOSFamily);
+  const qTrim = (homeQuery || '').trim();
+  if (qTrim) params.set('q', qTrim);
+
+  fetch('/api/databank?' + params.toString())
+    .then(function (r) { return r.json(); })
+    .then(function (trees) {
+      const arr = Array.isArray(trees) ? trees : [];
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const base = 'troubleshoot_export_' + stamp;
+      if (kind === 'json') {
+        downloadBlob(JSON.stringify(arr, null, 2), base + '.json', 'application/json');
+        return;
+      }
+      downloadBlob(exportRunbookMarkdown(arr), base + '_runbook.md', 'text/markdown');
+    });
+}
+
+// Builds a Markdown runbook from the given list of playbook trees: a title block
+// listing the export filters, then a Runbook section per playbook summarizing
+// category, severity, OS family, intake steps and the decision tree commands.
+function exportRunbookMarkdown(trees) {
+  const L = [];
+  const BT = String.fromCharCode(96);
+  const FENCE = BT + BT + BT;
+  const INL = function (s) { return BT + s + BT; };
+  L.push('# Troubleshooting Runbook');
+  L.push('');
+  L.push('Generated: ' + new Date().toISOString());
+  L.push('Playbooks: ' + trees.length);
+  if (activeCategory && activeCategory !== 'All') L.push('Category: ' + activeCategory);
+  if (activeSeverity && activeSeverity !== 'All') L.push('Severity: ' + activeSeverity);
+  if (activeOSFamily && activeOSFamily !== 'All') L.push('OS family: ' + activeOSFamily);
+  if ((homeQuery || '').trim()) L.push('Query: ' + homeQuery.trim());
+  L.push('---');
+  trees.sort(function (a, b) { return (a.category || '').localeCompare(b.category || '') || a.id.localeCompare(b.id); });
+  trees.forEach(function (t) {
+    L.push('');
+    L.push('## ' + t.id + ' — ' + t.symptom);
+    L.push('');
+    L.push('- **Category:** ' + (t.category || 'N/A'));
+    L.push('- **Severity:** ' + (t.severity || 'N/A'));
+    L.push('- **OS family:** ' + (t.os_family || 'N/A'));
+    L.push('- **Support level:** ' + (t.support_level || 'N/A'));
+    L.push('- **Keywords:** ' + ((t.keywords || []).join(', ') || 'N/A'));
+    L.push('');
+    L.push('### Step 1 — Intake');
+    L.push('');
+    (t.step1_intake || []).forEach(function (i) { L.push('- ' + i); });
+    if (t.commands && t.commands.length) {
+      L.push('');
+      L.push('**Common diagnostics:**');
+      L.push('');
+      t.commands.forEach(function (c) { L.push(FENCE + '\n' + c + '\n' + FENCE); });
+    }
+    L.push('');
+    L.push('### Decision tree');
+    L.push('');
+    L.push('>' + ' Start node: ' + INL(t.start_node));
+    L.push('');
+    Object.keys(t.nodes || {}).sort().forEach(function (k) {
+      const n = t.nodes[k];
+      const head = n.prompt ? '**Q:** ' + n.prompt : (n.action ? '**Action:** ' + n.action : k);
+      const inst = n.instruction ? '> ' + n.instruction : '';
+      L.push(k + '. ' + head + (inst ? '\n' + inst : ''));
+      if (n.choices && n.choices.length) {
+        n.choices.forEach(function (c) { L.push('   - ' + c.label + (c.next ? ' -> ' + INL(c.next) : '')); });
+      } else if (n.prompt) {
+        L.push('   - Yes -> ' + INL(n.yes || '') + ', No -> ' + INL(n.no || ''));
+      } else if (n.next) {
+        L.push('   - Next -> ' + INL(n.next));
+      }
+      if (n.expected_output) L.push('   - Expected: ' + n.expected_output);
+      if (n.commands && n.commands.length) {
+        L.push('   - Commands:');
+        n.commands.forEach(function (c) { L.push('     ' + INL(c)); });
+      }
+    });
+    L.push('');
+    L.push('---');
+  });
+  return L.join('\n');
 }
 
 function escalationPacketText() {
@@ -7718,13 +7827,15 @@ func (b *bodyRecorder) Write(p []byte) (int, error) {
 // a 304 Not Modified with no body.
 func apiMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Fast path: the full-databank GET (no page/category/q filters) is a
+		// Fast path: the full-databank GET (no page/category/severity/os/q filters) is a
 		// large static response whose hash and gzip bytes are cached by mtime.
 		// Serving from the cache avoids re-buffering, re-hashing and re-gzip of
 		// the ~22 MB body on every request.
 		if r.Method == http.MethodGet && r.URL.Path == "/api/databank" &&
 			r.URL.Query().Get("page") == "" &&
 			r.URL.Query().Get("category") == "" &&
+			r.URL.Query().Get("severity") == "" &&
+			r.URL.Query().Get("os") == "" &&
 			r.URL.Query().Get("q") == "" &&
 			databankCache.serve(w, r) {
 			return

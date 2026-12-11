@@ -158,7 +158,8 @@ func TestPageTreePayloadOverflowGuard(t *testing.T) {
 // TestDatabankJSONInvariant is the dedicated invariant check on the bundled
 // databank.json: it loads, normalizes nothing, and asserts the expected shape.
 // HTTP tests below derive totals dynamically from this same file instead of
-// hardcoding 5000, so the counts track whatever databank.json actually holds.
+// hardcoding the playbook count, so the page counts track whatever
+// databank.json actually holds.
 func TestDatabankJSONInvariant(t *testing.T) {
 	data, err := os.ReadFile(databankFile)
 	if err != nil {
@@ -171,15 +172,36 @@ func TestDatabankJSONInvariant(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("databank.json is empty")
 	}
+	// v23 release target: exactly 10,000 playbooks in the bundled databank.
+	const wantPlaybooks = 10000
+	if len(all) != wantPlaybooks {
+		t.Errorf("databank.json has %d playbooks, want %d", len(all), wantPlaybooks)
+	}
+	wantPages := (wantPlaybooks + PAGE_SIZE - 1) / PAGE_SIZE
+	if wantPages < 2 {
+		t.Fatalf("expected playbook count %d must span multiple pages at PAGE_SIZE=%d", wantPlaybooks, PAGE_SIZE)
+	}
 	ids := make(map[string]struct{}, len(all))
+	categories := make(map[string]struct{})
 	for _, tree := range all {
 		if tree.ID == "" {
-			t.Error("playbook has empty id")
+			t.Errorf("playbook %q has empty id", tree.Symptom)
 		}
 		ids[tree.ID] = struct{}{}
+		if tree.Category != "" {
+			categories[tree.Category] = struct{}{}
+		}
+		// Every playbook must be a structurally valid decision tree so the
+		// tree viewer navigates it correctly.
+		if errs := validateTree(tree); len(errs) > 0 {
+			t.Errorf("playbook %q is invalid: %v", tree.ID, errs)
+		}
 	}
 	if len(ids) != len(all) {
 		t.Errorf("databank.json ids are not unique: %d unique ids for %d playbooks", len(ids), len(all))
+	}
+	if len(categories) == 0 {
+		t.Error("databank.json has no categories")
 	}
 }
 
@@ -321,6 +343,90 @@ func TestDatabankFilters(t *testing.T) {
 		wantPages := (len(want) + PAGE_SIZE - 1) / PAGE_SIZE
 		if tp := rec.Header().Get("X-Total-Pages"); tp != fmt.Sprintf("%d", wantPages) {
 			t.Fatalf("X-Total-Pages = %q, want %d", tp, wantPages)
+		}
+	})
+
+	t.Run("filter by severity prefix", func(t *testing.T) {
+		var want []Tree
+		for _, tr := range all {
+			if strings.HasPrefix(strings.ToLower(tr.Severity), "p1") {
+				want = append(want, tr)
+			}
+		}
+		if len(want) == 0 {
+			t.Fatal("no P1 trees to filter on")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/databank?severity=p1", nil)
+		rec := httptest.NewRecorder()
+		handleGetDatabank(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		got := decodeTrees(t, rec.Body.Bytes())
+		if len(got) != len(want) {
+			t.Fatalf("severity filter returned %d items, want %d", len(got), len(want))
+		}
+		if total := rec.Header().Get("X-Total-Count"); total != fmt.Sprintf("%d", len(want)) {
+			t.Fatalf("X-Total-Count = %q, want %d", total, len(want))
+		}
+		wantPages := (len(want) + PAGE_SIZE - 1) / PAGE_SIZE
+		if tp := rec.Header().Get("X-Total-Pages"); tp != fmt.Sprintf("%d", wantPages) {
+			t.Fatalf("X-Total-Pages = %q, want %d", tp, wantPages)
+		}
+	})
+
+	t.Run("filter by os_family substring", func(t *testing.T) {
+		var want []Tree
+		for _, tr := range all {
+			if strings.Contains(strings.ToLower(tr.OSFamily), "windows") {
+				want = append(want, tr)
+			}
+		}
+		if len(want) == 0 {
+			t.Fatal("no windows trees to filter on")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/databank?os=windows", nil)
+		rec := httptest.NewRecorder()
+		handleGetDatabank(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		got := decodeTrees(t, rec.Body.Bytes())
+		if len(got) != len(want) {
+			t.Fatalf("os filter returned %d items, want %d", len(got), len(want))
+		}
+		if total := rec.Header().Get("X-Total-Count"); total != fmt.Sprintf("%d", len(want)) {
+			t.Fatalf("X-Total-Count = %q, want %d", total, len(want))
+		}
+	})
+
+	t.Run("severity+os+category combined with pagination", func(t *testing.T) {
+		var want []Tree
+		for _, tr := range all {
+			if strings.HasPrefix(strings.ToLower(tr.Severity), "p2") &&
+				strings.Contains(strings.ToLower(tr.OSFamily), "linux") &&
+				strings.EqualFold(tr.Category, wantCat) {
+				want = append(want, tr)
+			}
+		}
+		req := httptest.NewRequest(http.MethodGet,
+			"/api/databank?severity=p2&os=linux&category="+url.QueryEscape(wantCat), nil)
+		rec := httptest.NewRecorder()
+		handleGetDatabank(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		got := decodeTrees(t, rec.Body.Bytes())
+		if len(got) != len(want) {
+			t.Fatalf("combined filter returned %d items, want %d", len(got), len(want))
+		}
+		for _, tr := range got {
+			if !strings.HasPrefix(strings.ToLower(tr.Severity), "p2") {
+				t.Errorf("unexpected severity %q in combined filter result", tr.Severity)
+			}
+			if !strings.Contains(strings.ToLower(tr.OSFamily), "linux") {
+				t.Errorf("unexpected os_family %q in combined filter result", tr.OSFamily)
+			}
 		}
 	})
 
