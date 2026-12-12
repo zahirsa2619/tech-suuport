@@ -6,7 +6,10 @@ backups/
 # generated locally by build_playbooks.py and intentionally not tracked.
 databank.json
 tickets.json
+bookings.json
 branding.json
+audit.json
+technicians.json
 __pycache__/
 *.pyc
 build_knowledge.py

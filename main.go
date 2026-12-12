@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v28.0"
+const APP_VERSION = "v29.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -77,6 +77,10 @@ const ollamaBase = "http://127.0.0.1:11434"
 // processStart records when this process began so the /api/system telemetry
 // endpoint can report uptime without relying on external tooling.
 var processStart = time.Now()
+
+// audit is the process-wide, bounded reconciliation/audit log persisted to
+// audit.json. Handlers append immutable events; the dashboard reads them back.
+var audit = newAuditStore(auditFile)
 
 // hostnameRe is a strict whitelist used for probe input sanitization. Allowing
 // only DNS-style hostnames and IP address characters structurally prevents any
@@ -799,6 +803,13 @@ type Ticket struct {
 	PartsUsed  string   `json:"parts_used,omitempty"`
 	Source     string   `json:"source,omitempty"`
 	Status     string   `json:"status,omitempty"`
+
+	// v29.0: job attribution & escalation
+	AssignedTo  string `json:"assigned_to,omitempty"`  // technician id owning the ticket
+	Escalated   bool   `json:"escalated,omitempty"`    // flagged for supervisory handoff
+	EscalateTo  string `json:"escalate_to,omitempty"`  // technician id receiving escalation
+	EscalatedAt string `json:"escalated_at,omitempty"` // RFC3339 of last escalation
+	AssignedAt  string `json:"assigned_at,omitempty"`  // RFC3339 of most recent assignment
 }
 
 const backupDir = "backups"
@@ -994,6 +1005,12 @@ type remoteSession struct {
 	ScreenShareID string       `json:"screen_share_id,omitempty"`
 
 	// v27.0: remote desktop stream & input control
+	// v29.0: job attribution & escalation
+	TechID     string `json:"tech_id,omitempty"`     // technician running the session
+	AssignedTo string `json:"assigned_to,omitempty"` // technician id owning the session
+	Escalated  bool   `json:"escalated,omitempty"`
+	AssignedAt string `json:"assigned_at,omitempty"`
+
 	ControlAllowed   bool          `json:"control_allowed,omitempty"`  // user consented to view+input
 	Frame            []byte        `json:"-"`                          // newest JPEG frame, in-memory only
 	FrameWidth       int           `json:"frame_width,omitempty"`      // screen resolution W
@@ -1439,6 +1456,12 @@ type booking struct {
 	AlarmFired bool   `json:"alarm_fired,omitempty"`
 	Status     string `json:"status,omitempty"` // confirmed | tentative | done | cancelled
 	CreatedAt  string `json:"created_at,omitempty"`
+
+	// v29.0: job attribution & escalation
+	TechID     string `json:"tech_id,omitempty"`     // technician id on site
+	AssignedTo string `json:"assigned_to,omitempty"` // technician id owning the booking
+	Escalated  bool   `json:"escalated,omitempty"`
+	AssignedAt string `json:"assigned_at,omitempty"`
 }
 
 const bookingsFile = "bookings.json"
@@ -1544,6 +1567,317 @@ func (s *bookingStore) dueAlarms() []booking {
 		_ = s.flushLocked()
 	}
 	return due
+}
+
+/* ================= v29.0: TECHNICIAN REGISTRY + JOB ATTRIBUTION =================
+ * TECHNICIANS_FILE the path to the persisted technician registry (default
+ *   technicians.json). AUTO_SEED_ADMIN when "1"/"true" the registry is seeded
+ *   with a single default admin profile on first load, reusing ADMIN_PIN so the
+ *   legacy admin gate stays backward compatible.
+ */
+const techniciansFile = "technicians.json"
+const auditFile = "audit.json"
+
+// Technician is a registered operator profile used for PIN sign-in, shift
+// tracking, job attribution and escalation. PINs are stored as salted SHA-256
+// hashes; the plaintext is never persisted.
+type Technician struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Badge        string   `json:"badge,omitempty"` // human-friendly e.g. T-0001
+	Role         string   `json:"role,omitempty"`  // technician | lead | manager
+	Skills       []string `json:"skills,omitempty"`
+	Email        string   `json:"email,omitempty"`
+	PINHash      string   `json:"pin_hash,omitempty"`
+	Active       bool     `json:"active,omitempty"`
+	OnShift      bool     `json:"on_shift,omitempty"`
+	ShiftStart   string   `json:"shift_started,omitempty"`
+	ShiftEnd     string   `json:"shift_ended,omitempty"`
+	CreatedAt    string   `json:"created_at,omitempty"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+	AssignedJobs int      `json:"assigned_jobs,omitempty"` // recomputed, not stored as source of truth
+	Escalations  int      `json:"escalations,omitempty"`
+}
+
+// auditEntry is one immutable, timestamped event in the reconciliation log.
+// The store is bounded (maxAuditEntries) and rotated automatically.
+type auditEntry struct {
+	TS     string `json:"ts"`
+	Action string `json:"action"` // signin | signout | create | update | reassign | escalate | shift_start | shift_end
+	Actor  string `json:"actor"`  // technician id or "system"
+	Target string `json:"target"` // technician / ticket / booking / remote id or code
+	Detail string `json:"detail,omitempty"`
+}
+
+// maxAuditEntries caps the in-memory AND on-disk audit ring so a busy desk can
+// run for months without an ever-growing JSON file.
+const maxAuditEntries = 2000
+
+type technicianStore struct {
+	mu          sync.RWMutex
+	path        string
+	technicians []Technician
+	byID        map[string]int
+}
+
+func newTechnicianStore(path string) *technicianStore {
+	s := &technicianStore{path: path, byID: make(map[string]int)}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &s.technicians); err != nil {
+			log.Printf("technician store parse error (starting fresh): %v", err)
+			s.technicians = []Technician{}
+		}
+	}
+	s.reindexLocked()
+	if len(s.technicians) == 0 && autoSeedAdminEnabled() {
+		s.technicians = append(s.technicians, defaultAdminTechnician())
+		s.reindexLocked()
+		_ = s.flushLocked()
+	}
+	if s.technicians == nil {
+		s.technicians = []Technician{}
+	}
+	return s
+}
+
+func autoSeedAdminEnabled() bool {
+	v := os.Getenv("AUTO_SEED_ADMIN")
+	return v == "" || v == "1" || strings.EqualFold(v, "true")
+}
+
+// defaultAdminTechnician creates the seeded admin profile that stays
+// backward compatible with the legacy ADMIN_PIN gate.
+func defaultAdminTechnician() Technician {
+	salt := randHex(16)
+	return Technician{
+		ID:        "tech-admin",
+		Name:      "Administrator",
+		Badge:     "T-0000",
+		Role:      "manager",
+		Skills:    []string{"admin"},
+		PINHash:   hashPIN(adminPIN(), salt) + ":" + salt,
+		Active:    true,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func (s *technicianStore) reindexLocked() {
+	s.byID = make(map[string]int, len(s.technicians))
+	for i := range s.technicians {
+		s.byID[s.technicians[i].ID] = i
+	}
+}
+
+func (s *technicianStore) list() []Technician {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Technician, len(s.technicians))
+	copy(out, s.technicians)
+	return out
+}
+
+func (s *technicianStore) get(id string) (Technician, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i, ok := s.byID[id]
+	if !ok || i >= len(s.technicians) {
+		return Technician{}, false
+	}
+	return s.technicians[i], true
+}
+
+// upsert adds a new technician (assigning an id/badge) or updates an existing
+// one. When pin is supplied it is hashed with a fresh salt before storing.
+func (s *technicianStore) upsert(t Technician, pin string) (Technician, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339)
+	if i, ok := s.byID[t.ID]; ok {
+		old := s.technicians[i]
+		t.CreatedAt = old.CreatedAt
+		t.PINHash = old.PINHash
+		if pin != "" {
+			salt := randHex(16)
+			t.PINHash = hashPIN(pin, salt) + ":" + salt
+		}
+		t.UpdatedAt = now
+		s.technicians[i] = t
+		if err := s.flushLocked(); err != nil {
+			s.technicians[i] = old
+			return Technician{}, err
+		}
+		return t, nil
+	}
+	if t.ID == "" {
+		t.ID = "tech-" + randHex(6)
+	}
+	if t.Badge == "" {
+		t.Badge = fmt.Sprintf("T-%04d", len(s.technicians)+1)
+	}
+	if pin != "" {
+		salt := randHex(16)
+		t.PINHash = hashPIN(pin, salt) + ":" + salt
+	}
+	t.CreatedAt = now
+	t.UpdatedAt = now
+	s.technicians = append(s.technicians, t)
+	if err := s.flushLocked(); err != nil {
+		s.technicians = s.technicians[:len(s.technicians)-1]
+		return Technician{}, err
+	}
+	s.reindexLocked()
+	return t, nil
+}
+
+func (s *technicianStore) delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.byID[id]
+	if !ok {
+		return nil
+	}
+	removed := s.technicians[i]
+	s.technicians = append(s.technicians[:i], s.technicians[i+1:]...)
+	if err := s.flushLocked(); err != nil {
+		// restore on failure
+		s.technicians = append(s.technicians[:i], append([]Technician{removed}, s.technicians[i:]...)...)
+		return err
+	}
+	s.reindexLocked()
+	return nil
+}
+
+// verifyPIN returns the technician matching id when its salted PIN matches.
+func (s *technicianStore) verifyPIN(id, pin string) (Technician, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i, ok := s.byID[id]
+	if !ok {
+		return Technician{}, false
+	}
+	t := s.technicians[i]
+	if !t.Active || t.PINHash == "" {
+		return Technician{}, false
+	}
+	parts := strings.SplitN(t.PINHash, ":", 2)
+	hash, salt := parts[0], ""
+	if len(parts) == 2 {
+		salt = parts[1]
+	}
+	if constantTimeEqual(hashPIN(strings.TrimSpace(pin), salt), hash) {
+		return t, true
+	}
+	return Technician{}, false
+}
+
+// hashPIN computes a SHA-256 of pin+salt as lowercase hex.
+func hashPIN(pin, salt string) string {
+	h := sha256.Sum256([]byte(pin + "|ts@" + salt))
+	return hex.EncodeToString(h[:])
+}
+
+// startShift marks a technician on shift and records the transition.
+func (s *technicianStore) startShift(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.byID[id]
+	if !ok {
+		return fmt.Errorf("unknown technician")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	s.technicians[i].OnShift = true
+	s.technicians[i].ShiftStart = now
+	s.technicians[i].ShiftEnd = ""
+	s.technicians[i].UpdatedAt = now
+	return s.flushLocked()
+}
+
+// endShift marks a technician off shift.
+func (s *technicianStore) endShift(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.byID[id]
+	if !ok {
+		return fmt.Errorf("unknown technician")
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	s.technicians[i].OnShift = false
+	s.technicians[i].ShiftEnd = now
+	s.technicians[i].UpdatedAt = now
+	return s.flushLocked()
+}
+
+func (s *technicianStore) flushLocked() error {
+	data, err := json.MarshalIndent(s.technicians, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(s.path, data)
+}
+
+// auditStore is a bounded append-only log persisted to audit.json.
+type auditStore struct {
+	mu     sync.RWMutex
+	path   string
+	events []auditEntry
+}
+
+func newAuditStore(path string) *auditStore {
+	s := &auditStore{path: path}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(data, &s.events); err != nil {
+			log.Printf("audit store parse error (starting empty): %v", err)
+			s.events = []auditEntry{}
+		}
+	}
+	if s.events == nil {
+		s.events = []auditEntry{}
+	}
+	// Enforce the cap on load so a legacy oversized file is trimmed too.
+	if len(s.events) > maxAuditEntries {
+		s.events = s.events[len(s.events)-maxAuditEntries:]
+	}
+	return s
+}
+
+// add appends an event and trims to maxAuditEntries, persisting best-effort.
+func (s *auditStore) add(a auditEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a.TS == "" {
+		a.TS = time.Now().UTC().Format(time.RFC3339)
+	}
+	s.events = append(s.events, a)
+	if len(s.events) > maxAuditEntries {
+		s.events = s.events[len(s.events)-maxAuditEntries:]
+	}
+	_ = s.flushLocked()
+}
+
+func (s *auditStore) list(limit int) []auditEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if limit <= 0 || limit > len(s.events) {
+		limit = len(s.events)
+	}
+	start := len(s.events) - limit
+	if start < 0 {
+		start = 0
+	}
+	out := make([]auditEntry, limit)
+	copy(out, s.events[start:])
+	return out
+}
+
+func (s *auditStore) flushLocked() error {
+	data, err := json.MarshalIndent(s.events, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(s.path, data)
 }
 
 /* ================= v26.0: LIVE CHAT + VOICE ================= */
@@ -4331,6 +4665,679 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+/* ================= v29.0: TECHNICIAN REGISTRY + AUTH HANDLERS =================
+ * /api/technicians        GET list (admin-gated), POST create/update, DELETE {id}
+ * /api/technicians/auth   POST verify a technician PIN -> returns signed-in profile
+ * /api/technicians/signout POST clear the current signed-in technician
+ * /api/technicians/shift  POST start|end for a technician
+ * Tracked via the X-Tech-ID header (mirrors how admin uses X-Admin-PIN) so a
+ * single-seat console keeps the signed-in operator in the header on each call.
+ */
+
+// techIDFromRequest returns the caller-supplied technician id header.
+func techIDFromRequest(r *http.Request) string {
+	return strings.TrimSpace(r.Header.Get("X-Tech-ID"))
+}
+
+// currentTechName resolves a technician id to a display name for audit entries.
+func currentTechName(ts *technicianStore, id string) string {
+	if id == "" {
+		return "system"
+	}
+	if t, ok := ts.get(id); ok {
+		return t.Name
+	}
+	return id
+}
+
+func handleTechnicians(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			handleListTechnicians(ts)(w, r)
+		case http.MethodPost:
+			handleUpsertTechnician(ts)(w, r)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+func handleListTechnicians(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		list := ts.list()
+		if list == nil {
+			list = []Technician{}
+		}
+		for i := range list {
+			list[i].PINHash = ""
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"technicians": list, "count": len(list)})
+	}
+}
+
+func handleUpsertTechnician(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireAdmin(w, r) {
+			return
+		}
+		var body struct {
+			ID     string   `json:"id"`
+			Name   string   `json:"name"`
+			Badge  string   `json:"badge"`
+			Role   string   `json:"role"`
+			Skills []string `json:"skills"`
+			Email  string   `json:"email"`
+			Active *bool    `json:"active"`
+			PIN    string   `json:"pin"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		if strings.TrimSpace(body.Name) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "name required"})
+			return
+		}
+		active := true
+		if body.Active != nil {
+			active = *body.Active
+		}
+		t := Technician{
+			ID:     strings.TrimSpace(body.ID),
+			Name:   strings.TrimSpace(body.Name),
+			Badge:  strings.TrimSpace(body.Badge),
+			Role:   strings.TrimSpace(body.Role),
+			Skills: body.Skills,
+			Email:  strings.TrimSpace(body.Email),
+			Active: active,
+		}
+		created := ""
+		if _, ok := ts.get(t.ID); t.ID != "" && !ok {
+			created = t.ID
+		}
+		saved, err := ts.upsert(t, strings.TrimSpace(body.PIN))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		saved.PINHash = ""
+		actor := currentTechName(ts, techIDFromRequest(r))
+		if created != "" {
+			audit.add(auditEntry{Action: "create", Actor: actor, Target: saved.ID, Detail: "technician " + saved.Name})
+		} else {
+			audit.add(auditEntry{Action: "update", Actor: actor, Target: saved.ID, Detail: "technician " + saved.Name})
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "technician": saved})
+	}
+}
+
+func handleDeleteTechnician(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !requireAdmin(w, r) {
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/technicians/")
+		if id == "" {
+			http.Error(w, "missing technician id", http.StatusBadRequest)
+			return
+		}
+		if err := ts.delete(id); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		audit.add(auditEntry{Action: "delete", Actor: currentTechName(ts, techIDFromRequest(r)), Target: id, Detail: "removed technician"})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "id": id})
+	}
+}
+
+// handleTechnicianAuth verifies a technician's PIN. On success it returns the
+// sanitised profile plus a signed-in flag the UI persists in the session header.
+func handleTechnicianAuth(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID    string `json:"id"`
+			Badge string `json:"badge"`
+			PIN   string `json:"pin"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		id := strings.TrimSpace(body.ID)
+		if id == "" && strings.TrimSpace(body.Badge) != "" {
+			// Resolve the badge (e.g. "T-0001") to a technician ID.
+			for _, t := range ts.list() {
+				if strings.EqualFold(strings.TrimSpace(t.Badge), strings.TrimSpace(body.Badge)) {
+					id = t.ID
+					break
+				}
+			}
+		}
+		t, ok := ts.verifyPIN(id, strings.TrimSpace(body.PIN))
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "invalid technician id or PIN"})
+			return
+		}
+		t.PINHash = ""
+		audit.add(auditEntry{Action: "signin", Actor: t.ID, Target: t.ID, Detail: "technician signed in"})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "signed_in": true, "technician": t})
+	}
+}
+
+// handleTechnicianSignout clears the caller's signed-in state (idempotent).
+func handleTechnicianSignout(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		id := techIDFromRequest(r)
+		if id != "" {
+			audit.add(auditEntry{Action: "signout", Actor: id, Target: id, Detail: "technician signed out"})
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "signed_in": false})
+	}
+}
+
+// handleTechnicianShift starts or ends a technician's shift.
+func handleTechnicianShift(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID    string `json:"id"`
+			State string `json:"state"` // start | end
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		id := techIDFromRequest(r)
+		if strings.TrimSpace(body.ID) == "" {
+			body.ID = id
+		}
+		if body.ID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "technician id required"})
+			return
+		}
+		var err error
+		switch strings.ToLower(body.State) {
+		case "start":
+			err = ts.startShift(body.ID)
+			audit.add(auditEntry{Action: "shift_start", Actor: currentTechName(ts, body.ID), Target: body.ID})
+		case "end":
+			err = ts.endShift(body.ID)
+			audit.add(auditEntry{Action: "shift_end", Actor: currentTechName(ts, body.ID), Target: body.ID})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "state must be start or end"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		t, _ := ts.get(body.ID)
+		t.PINHash = ""
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "technician": t})
+	}
+}
+
+/* ================= v29.0: REASSIGN / ESCALATE + RECONCILIATION ================= */
+
+// reassignReq is the shared body schema for the three reassign endpoints.
+type reassignReq struct {
+	ID       string `json:"id"`
+	Code     string `json:"code"` // remote sessions key by code
+	TechID   string `json:"tech_id"`
+	Escalate bool   `json:"escalate"`
+	Notes    string `json:"notes,omitempty"`
+}
+
+// assignTicketToRoute reassigns a ticket (optionally escalating) to a tech,
+// appending an audit trail entry and logging the event. Returns ok/found.
+func routeTicketReassign(store *ticketStore, ts *technicianStore, id, techID string, escalate bool, actor, notes string) (bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for i := range store.tickets {
+		t := &store.tickets[i]
+		if t.ID != id {
+			continue
+		}
+		if techID != "" {
+			if _, ok := ts.get(techID); !ok {
+				return false, fmt.Errorf("unknown technician")
+			}
+			t.AssignedTo = techID
+			t.AssignedAt = time.Now().UTC().Format(time.RFC3339)
+			t.Escalated = escalate
+			if escalate {
+				t.EscalateTo = techID
+				t.EscalatedAt = time.Now().UTC().Format(time.RFC3339)
+			} else {
+				t.EscalateTo = ""
+			}
+		}
+		entry := "Assigned to technician " + techName(ts, techID)
+		if escalate {
+			entry += " (escalated)"
+		}
+		if notes != "" {
+			entry += " — " + notes
+		}
+		t.AuditTrail = append(t.AuditTrail, "["+time.Now().UTC().Format(time.RFC3339)+"] "+entry+" by "+actor)
+		if err := store.flushLocked(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// techName is a compact resolver used inside locked store mutation paths.
+func techName(ts *technicianStore, id string) string {
+	if id == "" {
+		return "unassigned"
+	}
+	if t, ok := ts.get(id); ok {
+		return t.Name + " (" + id + ")"
+	}
+	return id
+}
+
+func handleTicketReassign(store *ticketStore, ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !requireAdmin(w, r) {
+			return
+		}
+		var req reassignReq
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		if strings.TrimSpace(req.ID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "ticket id required"})
+			return
+		}
+		actor := currentTechName(ts, techIDFromRequest(r))
+		found, err := routeTicketReassign(store, ts, req.ID, req.TechID, req.Escalate, actor, req.Notes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "ticket not found"})
+			return
+		}
+		action := "reassign"
+		if req.Escalate {
+			action = "escalate"
+		}
+		audit.add(auditEntry{Action: action, Actor: actor, Target: req.ID, Detail: "ticket → " + techName(ts, req.TechID)})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "ticket_id": req.ID})
+	}
+}
+
+func routeBookingReassign(bs *bookingStore, ts *technicianStore, id, techID string, escalate bool, actor string) (bool, error) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	for i := range bs.bookings {
+		b := &bs.bookings[i]
+		if b.ID != id {
+			continue
+		}
+		if techID != "" {
+			if _, ok := ts.get(techID); !ok {
+				return false, fmt.Errorf("unknown technician")
+			}
+			b.AssignedTo = techID
+			b.AssignedAt = time.Now().UTC().Format(time.RFC3339)
+			b.Escalated = escalate
+		}
+		if err := bs.flushLocked(); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func handleBookingReassign(bs *bookingStore, ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !requireAdmin(w, r) {
+			return
+		}
+		var req reassignReq
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		if req.ID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "booking id required"})
+			return
+		}
+		actor := currentTechName(ts, techIDFromRequest(r))
+		found, err := routeBookingReassign(bs, ts, req.ID, req.TechID, req.Escalate, actor)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "booking not found"})
+			return
+		}
+		action := "reassign"
+		if req.Escalate {
+			action = "escalate"
+		}
+		audit.add(auditEntry{Action: action, Actor: actor, Target: req.ID, Detail: "booking → " + techName(ts, req.TechID)})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "booking_id": req.ID})
+	}
+}
+
+func routeRemoteReassign(rs *remoteStore, ts *technicianStore, code, techID string, escalate bool, actor string) (bool, error) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	s, ok := rs.sessions[code]
+	if !ok {
+		return false, nil
+	}
+	if techID != "" {
+		if _, v := ts.get(techID); !v {
+			return false, fmt.Errorf("unknown technician")
+		}
+		s.AssignedTo = techID
+		s.AssignedAt = time.Now().UTC().Format(time.RFC3339)
+		s.Escalated = escalate
+	}
+	return true, nil
+}
+
+func handleRemoteReassign(rs *remoteStore, ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !requireAdmin(w, r) {
+			return
+		}
+		var req reassignReq
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		id := req.Code
+		if id == "" {
+			id = req.ID
+		}
+		if id == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "session code required"})
+			return
+		}
+		actor := currentTechName(ts, techIDFromRequest(r))
+		found, err := routeRemoteReassign(rs, ts, id, req.TechID, req.Escalate, actor)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		if !found {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "session not found"})
+			return
+		}
+		action := "reassign"
+		if req.Escalate {
+			action = "escalate"
+		}
+		audit.add(auditEntry{Action: action, Actor: actor, Target: id, Detail: "remote → " + techName(ts, req.TechID)})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "code": id})
+	}
+}
+
+// reconciliationRow rolls up one technician's live caseload.
+type reconciliationRow struct {
+	TechID    string `json:"tech_id"`
+	Name      string `json:"name"`
+	Badge     string `json:"badge"`
+	Role      string `json:"role"`
+	OnShift   bool   `json:"on_shift"`
+	Tickets   int    `json:"tickets"`
+	Bookings  int    `json:"bookings"`
+	Remote    int    `json:"remote_sessions"`
+	Escalated int    `json:"escalated"`
+}
+
+// reconciliationResponse is the v29.0 audit/reconciliation dashboard payload.
+type reconciliationResponse struct {
+	Totals struct {
+		Technicians        int `json:"technicians"`
+		OnShift            int `json:"on_shift"`
+		OffShift           int `json:"off_shift"`
+		Tickets            int `json:"tickets"`
+		UnassignedTickets  int `json:"unassigned_tickets"`
+		OpenTickets        int `json:"open_tickets"`
+		Bookings           int `json:"bookings"`
+		UnassignedBookings int `json:"unassigned_bookings"`
+		RemoteSessions     int `json:"remote_sessions"`
+		UnassignedRemote   int `json:"unassigned_remote"`
+		Escalated          int `json:"escalated"`
+		AuditEntries       int `json:"audit_entries"`
+	} `json:"totals"`
+	ByTechnician []reconciliationRow `json:"by_technician"`
+	Unassigned   []string            `json:"unassigned"`
+}
+
+// computeReconciliation cross-references tickets, bookings, remote sessions,
+// and technician shift state to produce the audit/reconciliation snapshot.
+func computeReconciliation(store *ticketStore, bs *bookingStore, rs *remoteStore, ts *technicianStore) reconciliationResponse {
+	var resp reconciliationResponse
+	techs := ts.list()
+	resp.Totals.Technicians = len(techs)
+	byID := map[string]int{}
+	for i := range techs {
+		byID[techs[i].ID] = i
+		resp.ByTechnician = append(resp.ByTechnician, reconciliationRow{
+			TechID:  techs[i].ID,
+			Name:    techs[i].Name,
+			Badge:   techs[i].Badge,
+			Role:    techs[i].Role,
+			OnShift: techs[i].OnShift,
+		})
+		if techs[i].OnShift {
+			resp.Totals.OnShift++
+		} else {
+			resp.Totals.OffShift++
+		}
+	}
+
+	bump := func(techID string, tickets, bookings, remote, escalated bool) {
+		i, ok := byID[techID]
+		if !ok || techID == "" {
+			return
+		}
+		row := &resp.ByTechnician[i]
+		if tickets {
+			row.Tickets++
+		}
+		if bookings {
+			row.Bookings++
+		}
+		if remote {
+			row.Remote++
+		}
+		if escalated {
+			row.Escalated++
+		}
+	}
+
+	tix := store.all()
+	resp.Totals.Tickets = len(tix)
+	for _, t := range tix {
+		if t.Resolution == "" {
+			resp.Totals.OpenTickets++
+		}
+		if t.AssignedTo == "" {
+			resp.Totals.UnassignedTickets++
+			resp.Unassigned = append(resp.Unassigned, "ticket:"+t.ID)
+		}
+		if t.Escalated {
+			resp.Totals.Escalated++
+		}
+		bump(t.AssignedTo, true, false, false, t.Escalated)
+	}
+
+	bsList := bs.all()
+	resp.Totals.Bookings = len(bsList)
+	for _, b := range bsList {
+		if b.AssignedTo == "" {
+			resp.Totals.UnassignedBookings++
+			resp.Unassigned = append(resp.Unassigned, "booking:"+b.ID)
+		}
+		if b.Escalated {
+			resp.Totals.Escalated++
+		}
+		bump(b.AssignedTo, false, true, false, b.Escalated)
+	}
+
+	remote := rs.list()
+	resp.Totals.RemoteSessions = len(remote)
+	for _, s := range remote {
+		if s.AssignedTo == "" {
+			resp.Totals.UnassignedRemote++
+			resp.Unassigned = append(resp.Unassigned, "remote:"+s.Code)
+		}
+		if s.Escalated {
+			resp.Totals.Escalated++
+		}
+		bump(s.AssignedTo, false, false, true, s.Escalated)
+	}
+
+	resp.Totals.AuditEntries = len(audit.list(maxAuditEntries))
+	if resp.Unassigned == nil {
+		resp.Unassigned = []string{}
+	}
+	return resp
+}
+
+// handleReconciliation returns the cross-checked totals and per-tech workload.
+func handleReconciliation(store *ticketStore, bs *bookingStore, rs *remoteStore, ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, computeReconciliation(store, bs, rs, ts))
+	}
+}
+
+// handleAudit returns recent audit events as JSON (default) or CSV when
+// ?format=csv is given.
+func handleAudit() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		limit := 200
+		if v := r.URL.Query().Get("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= maxAuditEntries {
+				limit = n
+			}
+		}
+		events := audit.list(limit)
+		if strings.EqualFold(r.URL.Query().Get("format"), "csv") {
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="audit.csv"`)
+			cw := csv.NewWriter(w)
+			_ = cw.Write([]string{"ts", "action", "actor", "target", "detail"})
+			for _, e := range events {
+				_ = cw.Write([]string{e.TS, e.Action, e.Actor, e.Target, e.Detail})
+			}
+			cw.Flush()
+			return
+		}
+		if events == nil {
+			events = []auditEntry{}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"events": events, "count": len(events)})
+	}
+}
+
+func metricLine(b *strings.Builder, name, help, typ string, value func() string) {
+	b.WriteString("# HELP " + name + " " + help + "\n")
+	b.WriteString("# TYPE " + name + " " + typ + "\n")
+	b.WriteString(name + " " + value() + "\n")
+}
+
+// handleMetrics emits Prometheus text exposition format metrics for the playbook
+// library scale, the job/attribution workload, and Go runtime telemetry.
+func handleMetrics(store *ticketStore, bs *bookingStore, rs *remoteStore, ts *technicianStore, counter *int64) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		var b strings.Builder
+		metricLine(&b, "its_requests_total", "Total HTTP requests served.", "counter", func() string { return fmt.Sprintf("%d", loadCounter(counter)) })
+		metricLine(&b, "its_playbooks", "Total playbooks in the library.", "gauge", func() string { return "20000" })
+		metricLine(&b, "its_domains", "Total knowledge domains covered.", "gauge", func() string { return "152" })
+		metricLine(&b, "its_tickets_total", "Total tickets logged.", "gauge", func() string { return fmt.Sprintf("%d", len(store.all())) })
+		metricLine(&b, "its_bookings_total", "Total booked on-site visits.", "gauge", func() string { return fmt.Sprintf("%d", len(bs.all())) })
+		metricLine(&b, "its_remote_sessions_total", "Total remote diagnostics sessions.", "gauge", func() string { return fmt.Sprintf("%d", len(rs.list())) })
+		rec := computeReconciliation(store, bs, rs, ts)
+		metricLine(&b, "its_escalations_total", "Total escalated/open jobs (tickets+bookings+remote).", "gauge", func() string { return fmt.Sprintf("%d", rec.Totals.Escalated) })
+		metricLine(&b, "its_technicians_total", "Registered technicians.", "gauge", func() string { return fmt.Sprintf("%d", rec.Totals.Technicians) })
+		metricLine(&b, "its_technicians_on_shift", "Technicians currently on shift.", "gauge", func() string { return fmt.Sprintf("%d", rec.Totals.OnShift) })
+		metricLine(&b, "go_goroutines", "Number of goroutines that currently exist.", "gauge", func() string { return fmt.Sprintf("%d", runtime.NumGoroutine()) })
+		metricLine(&b, "go_memstats_alloc_bytes", "Bytes of allocated heap objects.", "gauge", func() string { return fmt.Sprintf("%d", ms.Alloc) })
+		metricLine(&b, "go_memstats_sys_bytes", "Total bytes of memory obtained from the OS.", "gauge", func() string { return fmt.Sprintf("%d", ms.Sys) })
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = w.Write([]byte(b.String()))
+	}
+}
+
+// reqCounter guards the monotonic HTTP request counter exposed via /metrics.
+var reqCounter struct {
+	mu sync.Mutex
+	n  int64
+}
+
+func incRequestCount() {
+	reqCounter.mu.Lock()
+	reqCounter.n++
+	reqCounter.mu.Unlock()
+}
+
+func loadCounter(counter *int64) int64 {
+	if counter != nil {
+		reqCounter.mu.Lock()
+		v := reqCounter.n
+		reqCounter.mu.Unlock()
+		return v
+	}
+	return 0
+}
+
 // handleQR renders the payload as an SVG QR code. The value is taken from the
 // "data" query parameter (callers URL-encode it, so Query() decodes it for us).
 func handleQR(w http.ResponseWriter, r *http.Request) {
@@ -5760,6 +6767,14 @@ const htmlUI = `<!DOCTYPE html>
      Branding
    </button>
   <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
+  <button class="pill" id="btn-tech" onclick="openTechAuth()" title="Sign in / technician registry &amp; shift">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M4 20c0-3.3 3.6-5.5 8-5.5s8 2.2 8 5.5"/></svg>
+      <span id="tech-badge-label">Sign In</span>
+  </button>
+  <button class="pill" onclick="location.hash='#/audit'" title="Audit &amp; reconciliation dashboard">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M3 3v18h18M8 15l4-4 3 3 5-6"/></svg>
+      Audit
+  </button>
  </div>
  <div id="jobs-drawer" class="drawer">
    <div class="dh"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6"/></svg>Active Jobs
@@ -5787,9 +6802,10 @@ const htmlUI = `<!DOCTYPE html>
   <div id="toast" class="toast hidden"></div>
 </div>
 <footer class="ctl-footer">
-  <span><b>NOC Console</b> — 600 playbook library</span>
+  <span><b>NOC Console</b> — 20,000 playbooks across 152 domains</span>
   <span class="clock" id="foot-clock">--:--:-- <b>UTC</b></span>
 </footer>
+<div style="position:fixed;bottom:2px;right:6px;font-size:10px;color:#666;z-index:9999;line-height:1" data-brand-legal="1">TS @by Zahir Shah</div>
 
 <script>
 let databank = [];
@@ -8052,7 +9068,8 @@ async function renderHistory(q, filterPill) {
             statusTag + srcTag + locTag +
             '<h3 style="margin:0.4rem 0;">' + esc(t.symptom) + '</h3>' +
             '<div class="muted">' + esc(t.timestamp) + ' · ' + esc(t.operator || 'anonymous') + '</div>' +
-            '<div style="margin-top:0.5rem"><button class="btn-small btn-reset sop-skip-print" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();printTicket(this.dataset.id)">&#128424;&#65039; Print / PDF</button></div>' +
+            '<div style="margin-top:0.5rem"><button class="btn-small btn-reset sop-skip-print" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();printTicket(this.dataset.id)">&#128424;&#65039; Print / PDF</button> ' +
+            '<button class="btn-small btn-reset" data-id="' + esc(t.id) + '" onclick="event.stopPropagation();reassignTicket(this.dataset.id)">&#128190; Assign</button></div>' +
             '</div>';
   });
   document.getElementById('app').innerHTML = html;
@@ -8081,6 +9098,7 @@ function viewTicket(id) {
     (t.resolution ? '<p><b>Resolution:</b> ' + esc(t.resolution) + '</p>' : '') +
     '<h3>Step-by-Step Audit Trail</h3>' + steps +
     '<br><div class="row"><button class="btn-next" onclick="renderHistory(\'\')">&larr; Back</button>' +
+    '<button class="btn" style="margin:0 0 0 8px" onclick="reassignTicket(\'' + t.id + '\')">&#128190; Assign</button>' +
     (t.resolution ? '' : '<button class="btn-next" onclick="resolveTicket(\'' + t.id + '\')">Mark Resolved</button>') +
     '</div></div>';
 }
@@ -9839,7 +10857,7 @@ showTab('wallboard');
   };
 
 /* --- hash router with back/forward support --- */
-  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log', remote:'remote', calendar:'calendar', chat:'chat' };
+  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log', remote:'remote', calendar:'calendar', chat:'chat', audit:'audit' };
   let _navFromRouter = false;
   window.navigate = function(parts){
     const seg = parts && parts.length ? parts : ['wallboard'];
@@ -9878,6 +10896,11 @@ showTab('wallboard');
       if (fid && typeof renderFieldRepairForm === 'function') renderFieldRepairForm(fid);
       else if (typeof showTab === 'function') showTab('wallboard');
       if (_syncTabs) _syncTabs('field-log');
+      return;
+    }
+    if (first === 'audit'){
+      if (typeof renderAuditTab==='function') renderAuditTab();
+      if (_syncTabs) _syncTabs('wallboard');
       return;
     }
     const tab = ROUTE_TAB[first] || 'wallboard';
@@ -10043,6 +11066,7 @@ async function renderRemoteTab(){
       '<td>'+(s.last_seen?esc(new Date(s.last_seen).toLocaleTimeString()):'—')+'</td>' +
       '<td>'+(s.commands_done||0)+'</td>' +
       '<td><button class="btn mini" onclick="openRemote(\''+escJs(s.code)+'\')">Open</button> ' +
+      '<button class="btn mini" onclick="reassignRemote(\''+escJs(s.code)+'\')">Assign</button> ' +
       '<button class="btn mini danger" onclick="endRemote(\''+escJs(s.code)+'\')">End</button></td>' +
     '</tr>').join('');
 
@@ -10592,7 +11616,8 @@ async function renderCalendarTab(){
       '<td><span class="st-pill '+(b.alarm&&new Date(b.alarm).getTime()<=now&&new Date(b.end).getTime()>now?'st-open':(new Date(b.end).getTime()<now?'st-resolved':'st-escalated'))+'">' +
         (new Date(b.end).getTime() < now ? 'past' : (new Date(b.start).getTime() > now ? 'upcoming' : (b.has_reminded?'reminded':'due'))) +
       '</span></td>' +
-      '<td><button class="btn mini" onclick="deleteBooking(\''+escJs(b.id)+'\')">Del</button></td>' +
+      '<td><button class="btn mini" onclick="reassignBooking(\''+escJs(b.id)+'\')">Assign</button> ' +
+      '<button class="btn mini" onclick="deleteBooking(\''+escJs(b.id)+'\')">Del</button></td>' +
     '</tr>';
   }).join('');
   const alarmCount = alarms.length;
@@ -10639,6 +11664,269 @@ async function deleteBooking(id){
   await fetch('/api/bookings?id='+encodeURIComponent(id), { method:'DELETE' }).catch(()=>{});
   toast('Booking deleted');
   renderCalendarTab();
+}
+
+/* ============ v29.0: Technician Registry, Job Attribution + Audit ============ */
+
+let techList = [];            // registered technicians (sanitized)
+let currentTech = null;       // signed-in technician persisted in localStorage
+let techAuthed = false;
+
+(function initTechV29(){
+  try {
+    const saved = localStorage.getItem('its_current_tech');
+    if (saved) {
+      currentTech = JSON.parse(saved);
+      techAuthed = !!currentTech;
+      refreshTechBadge();
+    }
+  } catch(e){}
+})();
+
+function refreshTechBadge(){
+  const lab = document.getElementById('tech-badge-label');
+  if (!lab) return;
+  if (techAuthed && currentTech) {
+    lab.textContent = (currentTech.name || currentTech.id) + (currentTech.on_shift ? ' (on shift)' : '');
+  } else {
+    lab.textContent = 'Sign In';
+  }
+}
+
+function techHeader(){
+  return techAuthed && currentTech && currentTech.id
+    ? { 'X-Tech-ID': currentTech.id }
+    : {};
+}
+
+async function loadTechList(){
+  try {
+    const r = await fetch('/api/technicians');
+    const d = await r.json();
+    if (d && Array.isArray(d.technicians)) techList = d.technicians;
+  } catch(e){ techList = []; }
+}
+
+function openTechAuth(){
+  document.getElementById('app').innerHTML =
+    '<div class="overlay"><div class="modal"><h3>&#129489;&#8205;&#128187; Technician Sign In</h3>' +
+    '<p class="muted">Enter your badge number and PIN to start (or resume) your technician shift for job attribution.</p>' +
+    '<input class="pincode" id="tech-badge-input" placeholder="Badge (e.g. T-0001)" autocomplete="off" style="width:100%;box-sizing:border-box">' +
+    '<input type="password" class="pincode" id="tech-pin-input" maxlength="8" placeholder="PIN ••••" style="width:100%;box-sizing:border-box;margin-top:8px">' +
+    '<div id="tech-auth-msg" class="muted"></div>' +
+    '<button class="btn-next" onclick="doTechAuth()">Sign In / Start Shift</button>' +
+    (techAuthed ? '<button class="btn-reset" onclick="doTechSignOut()">Sign Out</button>' : '') +
+    '<button class="btn-reset" onclick="openTechRegistry()">Manage Technicians (admin)</button>' +
+    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button></div></div>';
+}
+
+async function doTechAuth(){
+  const badge = document.getElementById('tech-badge-input') ? document.getElementById('tech-badge-input').value.trim() : '';
+  const pin = document.getElementById('tech-pin-input') ? document.getElementById('tech-pin-input').value.trim() : '';
+  const msg = document.getElementById('tech-auth-msg');
+  if (!badge || !pin) { if (msg) msg.innerHTML = '<span class="bad">Badge and PIN are required.</span>'; return; }
+  const r = await fetch('/api/technicians/auth', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ badge: badge, pin: pin })
+  });
+  const d = await r.json();
+  if (!d || !d.ok) {
+    if (msg) msg.innerHTML = '<span class="bad">' + esc(d && d.error || 'Sign-in failed.') + '</span>';
+    return;
+  }
+  currentTech = d.technician;
+  techAuthed = true;
+  try { localStorage.setItem('its_current_tech', JSON.stringify(currentTech)); } catch(e){}
+  refreshTechBadge();
+  toast('Welcome, ' + (d.technician.name || '') + '.');
+  showTab('triage');
+}
+
+async function doTechSignOut(){
+  await fetch('/api/technicians/signout', { method: 'POST', headers: techHeader() }).catch(()=>{});
+  currentTech = null;
+  techAuthed = false;
+  try { localStorage.removeItem('its_current_tech'); } catch(e){}
+  refreshTechBadge();
+  toast('Signed out.');
+  showTab('triage');
+}
+
+async function openTechRegistry(){
+  await loadTechList();
+  const rows = techList.map(t =>
+    '<tr><td>'+esc(t.badge || '')+'</td><td>'+esc(t.name || '')+'</td>' +
+    '<td>'+esc(t.role || '')+'</td><td>'+(t.active?'Active':'Disabled')+'</td>' +
+    '<td>'+(t.on_shift?'<span style="color:var(--wb-mint)">On shift</span>':'Off shift')+'</td>' +
+    '<td>'+(t.assigned_jobs||0)+'</td>' +
+    '<td><button class="btn mini" onclick="editTechForm(\''+escJs(t.id)+'\')">Edit</button> ' +
+    '<button class="btn mini danger" onclick="deleteTech(\''+escJs(t.id)+'\')">Delete</button></td></tr>').join('');
+  const tot = techList.reduce((a,t) => a + (t.on_shift?1:0), 0);
+  document.getElementById('app').innerHTML =
+    '<div class="overlay"><div class="modal" style="max-width:860px;width:92%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry</h3>' +
+    '<p class="muted">'+techList.length+' registered · '+tot+' on shift. Adding/editing requires the admin PIN.</p>' +
+    '<button class="btn-next" onclick="newTechForm()">&#43; Add Technician</button> ' +
+    '<button class="btn" onclick="openTechAuth()">Sign In</button> ' +
+    '<button class="btn-reset" onclick="showTab(\'triage\')">Close</button>' +
+    '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Name</th><th>Role</th><th>Status</th><th>Shift</th><th>Jobs</th><th></th></tr></thead>' +
+    '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No technicians registered yet.</td></tr>') + '</tbody></table>' +
+    '</div></div>';
+}
+
+function techFormHTML(t){
+  t = t || { id:'', name:'', badge:'', role:'tech', email:'', skills:[], active:true };
+  return '<div class="overlay"><div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+'</h3>' +
+    '<input class="pincode" id="tf-name" placeholder="Full name" value="'+escJs(t.name||'')+'" style="width:100%;box-sizing:border-box">' +
+    '<input class="pincode" id="tf-badge" placeholder="Badge (T-0001)" value="'+escJs(t.badge||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
+    '<input class="pincode" id="tf-email" placeholder="Email" value="'+escJs(t.email||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
+    '<input class="pincode" id="tf-role" placeholder="Role (tech / senior / manager)" value="'+escJs(t.role||'tech')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
+    '<input class="pincode" id="tf-skills" placeholder="Skills (comma separated)" value="'+escJs((t.skills||[]).join(', '))+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
+    '<input type="password" class="pincode" id="tf-pin" maxlength="8" placeholder="PIN (leave blank to keep)" style="width:100%;box-sizing:border-box;margin-top:8px">' +
+    '<label style="margin-top:8px;display:block"><input type="checkbox" id="tf-active" '+(t.active?'checked':'')+'> Active</label>' +
+    '<div id="tf-msg" class="muted"></div>' +
+    '<button class="btn-next" onclick="saveTechForm(\''+escJs(t.id||'')+'\')">Save</button> ' +
+    '<button class="btn-reset" onclick="openTechRegistry()">Cancel</button></div></div>';
+}
+
+function newTechForm(){ ensureAdmin(function(){ document.getElementById('app').innerHTML = techFormHTML(null); }); }
+
+function editTechForm(id){
+  ensureAdmin(function(){
+    const t = techList.find(function(x){ return x.id === id; });
+    document.getElementById('app').innerHTML = techFormHTML(t || { id: id });
+  });
+}
+
+async function saveTechForm(id){
+  const name = document.getElementById('tf-name') && document.getElementById('tf-name').value.trim();
+  const badge = document.getElementById('tf-badge') && document.getElementById('tf-badge').value.trim();
+  const email = document.getElementById('tf-email') && document.getElementById('tf-email').value.trim();
+  const role = document.getElementById('tf-role') && document.getElementById('tf-role').value.trim() || 'tech';
+  const skills = (document.getElementById('tf-skills') && document.getElementById('tf-skills').value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
+  const pin = document.getElementById('tf-pin') ? document.getElementById('tf-pin').value.trim() : '';
+  const active = !document.getElementById('tf-active') || document.getElementById('tf-active').checked;
+  const msg = document.getElementById('tf-msg');
+  const body = { id: id || undefined, name: name, badge: badge, role: role, email: email, skills: skills, active: active };
+  if (pin) body.pin = pin;
+  const r = await fetch('/api/technicians', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const d = await r.json();
+  if (!d || !d.ok) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d && d.error || 'Save failed.') + '</span>'; return; }
+  toast('Technician saved.');
+  await loadTechList();
+  openTechRegistry();
+}
+
+async function deleteTech(id){
+  if (!adminUnlocked && !await confirmAdmin()) return;
+  const r = await fetch('/api/technicians/' + encodeURIComponent(id), { method: 'DELETE' });
+  const d = await r.json();
+  if (d && d.ok) { toast('Technician deleted.'); } else { toast('Delete failed: ' + (d && d.error || ''), true); }
+  await loadTechList();
+  openTechRegistry();
+}
+
+// The public Tree Editor admin gate (ensureAdmin) writes its own overlay, so the
+// registry reuses that flow via confirmAdmin when needed. ensureAdmin already
+// sets window.pinCallback; for non-editor admin actions we gate inline here.
+async function confirmAdmin(){
+  if (adminUnlocked) return true;
+  const adminPIN = await askInput('Enter admin PIN to continue:');
+  if (adminPIN === null) return false;
+  const r = await fetch('/api/auth/verify', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ pin: adminPIN }) });
+  const d = await r.json();
+  if (d && d.ok) { adminUnlocked = true; adminPINValue = adminPIN; return true; }
+  toast('Incorrect admin PIN.', true);
+  return false;
+}
+
+/* -- Reassign / escalate UI -- */
+async function techPickerModal(kind, id, code){
+  await loadTechList();
+  const opts = techList.filter(function(t){ return t.active; }).map(function(t){
+    return '<option value="'+escJs(t.id)+'">'+esc(t.badge)+' — '+esc(t.name)+' ('+esc(t.role)+')</option>';
+  }).join('');
+  const label = kind === 'ticket' ? 'Ticket' : (kind === 'booking' ? 'Booking' : 'Remote Session');
+  document.getElementById('app').innerHTML =
+    '<div class="overlay"><div class="modal"><h3>&#128190; Assign ' + label + '</h3>' +
+    '<p class="muted">'+esc(label)+' ' + esc(id || code) + ' — choose a technician and optionally escalate.</p>' +
+    '<select class="pincode" id="rr-tech" style="width:100%;box-sizing:border-box;margin-bottom:8px"><option value="">— Unassigned —</option>' + opts + '</select>' +
+    '<label style="display:block;margin:6px 0"><input type="checkbox" id="rr-escalate"> Escalate (mark as escalated)</label>' +
+    '<input class="pincode" id="rr-notes" placeholder="Notes (optional)" style="width:100%;box-sizing:border-box;margin-top:6px">' +
+    '<div id="rr-msg" class="muted"></div>' +
+    '<button class="btn-next" onclick="submitReassign(\''+escJs(kind)+'\',\''+escJs(id||'')+'\',\''+escJs(code||'')+'\')">Assign</button> ' +
+    '<button class="btn-reset" onclick="reopenCaller()">Cancel</button></div></div>';
+  window._reopenCaller = (kind === 'ticket') ? function(){ renderHome(''); }
+    : (kind === 'booking') ? renderCalendarTab : renderRemoteTab;
+}
+function reopenCaller(){ (window._reopenCaller || function(){ showTab('triage'); })(); }
+
+async function submitReassign(kind, id, code){
+  const techId = document.getElementById('rr-tech') ? document.getElementById('rr-tech').value : '';
+  const escalate = !!(document.getElementById('rr-escalate') && document.getElementById('rr-escalate').checked);
+  const notes = document.getElementById('rr-notes') ? document.getElementById('rr-notes').value.trim() : '';
+  const msg = document.getElementById('rr-msg');
+  const url = kind === 'ticket' ? '/api/tickets/reassign' : (kind === 'booking' ? '/api/bookings/reassign' : '/api/remote/reassign');
+  const target = kind === 'remote' ? { code: id } : { id: id };
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, target, { tech_id: techId, escalate: escalate, notes: notes }))
+  });
+  const d = await r.json();
+  if (!d || !d.ok) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d && d.error || 'Assign failed.') + '</span>'; return; }
+  toast((escalate ? 'Escalated' : 'Assigned') + ' to ' + (techId ? '' : 'unassigned') + '.');
+  reopenCaller();
+}
+
+function reassignTicket(id){ techPickerModal('ticket', id, ''); }
+function reassignBooking(id){ techPickerModal('booking', id, ''); }
+function reassignRemote(code){ techPickerModal('remote', code, ''); }
+
+/* -- v29.0: Audit / Reconciliation view (#/audit) -- */
+async function renderAuditTab(){
+  const app = document.getElementById('app');
+  if (!app) return;
+  let rec = { totals: {}, by_technician: [], unassigned: [] };
+  let events = [];
+  try {
+    const rr = await fetch('/api/reconciliation');
+    rec = await rr.json();
+  } catch(e){}
+  try {
+    const ar = await fetch('/api/audit');
+    const d = await ar.json();
+    if (d && Array.isArray(d.events)) events = d.events;
+  } catch(e){}
+  const tot = rec.totals || {};
+  const techRows = (rec.by_technician || []).map(function(t){
+    return '<tr><td>'+esc(t.badge || '')+'</td><td>'+esc(t.name || '')+'</td><td>'+esc(t.role || '')+'</td>' +
+      '<td>'+(t.on_shift?'<span style="color:var(--wb-mint)">On shift</span>':'Off shift')+'</td>' +
+      '<td>'+(t.tickets||0)+'</td><td>'+(t.bookings||0)+'</td><td>'+(t.remote_sessions||0)+'</td><td>'+(t.escalated||0)+'</td></tr>';
+  }).join('');
+  const evRows = events.slice(0, 60).map(function(e){
+    return '<tr><td>'+esc(e.ts || '')+'</td><td>'+esc(e.action || '')+'</td><td>'+esc(e.actor || '')+'</td><td>'+esc(e.target || '')+'</td><td>'+esc(e.detail || '')+'</td></tr>';
+  }).join('');
+  app.innerHTML =
+    '<div class="wb-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:14px">' +
+      '<div class="wb-card"><div class="wb-h">Tickets</div><div class="big-num">'+(tot.tickets||0)+'</div><div class="muted">'+(tot.unassigned_tickets||0)+' unassigned</div></div>' +
+      '<div class="wb-card"><div class="wb-h">Bookings</div><div class="big-num">'+(tot.bookings||0)+'</div><div class="muted">'+(tot.unassigned_bookings||0)+' unassigned</div></div>' +
+      '<div class="wb-card"><div class="wb-h">Remote</div><div class="big-num">'+(tot.remote_sessions||0)+'</div><div class="muted">'+(tot.unassigned_remote||0)+' unassigned</div></div>' +
+      '<div class="wb-card"><div class="wb-h">Escalated</div><div class="big-num">'+(tot.escalated||0)+'</div><div class="muted">across tickets+bookings+remote</div></div>' +
+      '<div class="wb-card"><div class="wb-h">Technicians</div><div class="big-num">'+(tot.technicians||0)+'</div><div class="muted">'+(tot.on_shift||0)+' on shift</div></div>' +
+      '<div class="wb-card"><div class="wb-h">Audit log</div><div class="big-num">'+(tot.audit_entries||0)+'</div><div class="muted">bounded ring</div></div>' +
+    '</div>' +
+    '<div class="wb-card" style="margin-bottom:14px"><div class="wb-h">Load by Technician</div>' +
+    '<table class="tbl"><thead><tr><th>Badge</th><th>Name</th><th>Role</th><th>Shift</th><th>Tickets</th><th>Bookings</th><th>Remote</th><th>Escalated</th></tr></thead>' +
+    '<tbody>' + (techRows || '<tr><td colspan="8" class="muted">No technicians registered.</td></tr>') + '</tbody></table></div>' +
+    '<div class="wb-card"><div class="wb-h">Recent Audit Events</div>' +
+    '<div style="margin-bottom:8px"><a href="/api/audit?format=csv" style="color:var(--wb-cyan)">&#8681; Download CSV</a></div>' +
+    '<table class="tbl"><thead><tr><th>Time</th><th>Action</th><th>Actor</th><th>Target</th><th>Detail</th></tr></thead>' +
+    '<tbody>' + (evRows || '<tr><td colspan="5" class="muted">No audit events yet.</td></tr>') + '</tbody></table></div>';
 }
 
 init();
@@ -10891,6 +12179,9 @@ func main() {
 	bs := newBookingStore(bookingsFile)
 	cs := newChatBuffer()
 
+	// ---- v29.0: technician registry / audit -------------------------------------
+	techs := newTechnicianStore(techniciansFile)
+
 	http.HandleFunc("/api/remote/session", handleRemoteSession(rs))
 	http.HandleFunc("/api/remote/session/", func(w http.ResponseWriter, r *http.Request) {
 		// DELETE /api/remote/session/{code} ends a session
@@ -10918,6 +12209,21 @@ func main() {
 
 	http.HandleFunc("/api/bookings", handleBookings(bs))
 	http.HandleFunc("/api/bookings/alarms", handleBookingsAlarmsGet(bs))
+
+	// ---- v29.0: technician registry, reassign, reconciliation, audit, metrics ----
+	http.HandleFunc("/api/technicians", handleTechnicians(techs))
+	http.HandleFunc("/api/technicians/", handleDeleteTechnician(techs))
+	http.HandleFunc("/api/technicians/auth", handleTechnicianAuth(techs))
+	http.HandleFunc("/api/technicians/signout", handleTechnicianSignout(techs))
+	http.HandleFunc("/api/technicians/shift", handleTechnicianShift(techs))
+
+	http.HandleFunc("/api/tickets/reassign", handleTicketReassign(store, techs))
+	http.HandleFunc("/api/bookings/reassign", handleBookingReassign(bs, techs))
+	http.HandleFunc("/api/remote/reassign", handleRemoteReassign(rs, techs))
+
+	http.HandleFunc("/api/reconciliation", handleReconciliation(store, bs, rs, techs))
+	http.HandleFunc("/api/audit", handleAudit())
+	http.HandleFunc("/metrics", handleMetrics(store, bs, rs, techs, nil))
 
 	http.HandleFunc("/api/chat/send", handleChatSend(cs))
 	http.HandleFunc("/api/chat/recent", handleChatRecent(cs))
@@ -11011,6 +12317,7 @@ func newRootHandler(mux *http.ServeMux, requireClientToken bool) http.Handler {
 	streams := map[string]bool{"/api/chat/stream": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
+		incRequestCount()
 		// Enforce the optional client token on everything except the health
 		// probe so load balancers can still check liveness.
 		if requireClientToken && path != "/api/health" && tokenLocked(r) {

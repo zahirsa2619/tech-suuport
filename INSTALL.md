@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v28.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v29.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
 
@@ -49,7 +49,7 @@ ORG_TAGLINE=CompTIA Tech+ 6-Step Diagnostic Engine
 # Quickest: docker compose (context = repo root)
 docker compose up -d --build          # serves http://localhost:8080
 ```
-Compose also declares a `troubleshooter-data` named volume mounted at `/app` so `tickets.json` and `backups/` survive container recreations. Plain docker must supply the PIN and its own volume:
+Compose also declares a `troubleshooter-data` named volume mounted at `/app` so `tickets.json`, `technicians.json`, `audit.json`, `bookings.json`, and `backups/` survive container recreations. Plain docker must supply the PIN and its own volume:
 ```bash
 # Or plain docker
 docker build -t it-troubleshooter .
@@ -65,7 +65,7 @@ curl -s http://127.0.0.1:8080/api/domains | head -c 200
 The compressed `databank.json.gz` (~2.8 MB) is embedded in the image and decompressed lazily as the runtime fallback when no `databank.json` exists on disk, so the container runs with no seed file. A `databank.json` dropped on disk still overrides the embedded databank.
 
 ### Option E: Hardened Systemd Unit (v25.0)
-A ready-made, hardened unit file ships in `deploy/it-troubleshooter.service`. It runs under an unprivileged user with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, and more, opening a single writable `ReadWritePaths` directory for `tickets.json`/`databank.json` via `StateDirectory=it-troubleshooter`.
+A ready-made, hardened unit file ships in `deploy/it-troubleshooter.service`. It runs under an unprivileged user with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, and more, opening a single writable `ReadWritePaths` directory for `tickets.json`, `technicians.json`, `audit.json`, `bookings.json`, and `databank.json` via `StateDirectory=it-troubleshooter`.
 
 The unit loads secrets from `EnvironmentFile=/etc/it-troubleshooter.env`. A template ships as `deploy/it-troubleshooter.env`; copy it, set a strong `ADMIN_PIN`, and tighten permissions before enabling the service.
 ```bash
