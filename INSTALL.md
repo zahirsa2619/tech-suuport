@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v27.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v28.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
 
@@ -7,7 +7,7 @@ A complete guide for deploying the **IT Operations Command Center** on Linux ser
 ## 1. System Requirements
 
 * **Server OS:** Debian 12/13, Ubuntu 22.04/24.04, or Proxmox LXC/VM (`x86_64` or `ARM64`)
-* **Hardware:** 1 vCPU, 256 MB RAM, 4 GB disk space (the v25.0 databank with 20,000 validated playbooks across 152 domains produces a ~95 MB release binary, which embeds the ~84 MB JSON databank)
+* **Hardware:** 1 vCPU, 256 MB RAM, 4 GB disk space (the 20,000 validated playbooks across 152 domains are embedded compressed as `databank.json.gz` (~2.8 MB) and lazily decompressed at runtime, producing a ~14 MB release binary)
 * **Network:** TCP port `8080` open on your local LAN (100% offline operation)
 * **Portable Field Client:** Any Windows 10/11 PC or USB flash drive
 
@@ -62,7 +62,7 @@ docker run -d --name it-troubleshooter \
 # Verify
 curl -s http://127.0.0.1:8080/api/domains | head -c 200
 ```
-`databank.json` is embedded in the image and served as a fallback when none exists on disk, so the container runs with no seed file.
+The compressed `databank.json.gz` (~2.8 MB) is embedded in the image and decompressed lazily as the runtime fallback when no `databank.json` exists on disk, so the container runs with no seed file. A `databank.json` dropped on disk still overrides the embedded databank.
 
 ### Option E: Hardened Systemd Unit (v25.0)
 A ready-made, hardened unit file ships in `deploy/it-troubleshooter.service`. It runs under an unprivileged user with `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, and more, opening a single writable `ReadWritePaths` directory for `tickets.json`/`databank.json` via `StateDirectory=it-troubleshooter`.
@@ -116,7 +116,7 @@ it_troubleshooter_portable.exe
   * Logs: `journalctl -u it-troubleshooter.service -f`
   * Update: `git pull origin main && ./install.sh`
 * **Automated Tag Releases:** The GitHub Actions workflow also runs on `v*` tags. Pushing a tag cross-compiles `IT_Troubleshooter` (Linux) and `IT_Troubleshooter_Portable.exe` (Windows) with `-trimpath -ldflags="-s -w"` and uploads both as GitHub Release assets.
-* **Reproducible Databank:** The 20,000-playbook `databank.json` is generated from the original 5,000 trees by `build_playbooks.py` (in the repo). Run it with a backup of `databank.json` present to regenerate companions deterministically.
+* **Reproducible Databank:** The 20,000-playbook `databank.json` is generated from the original 5,000 trees by `build_playbooks.py` (in the repo), which also rewrites the compressed `databank.json.gz` it embeds. Run it with a backup of `databank.json` present to regenerate companions deterministically.
 
 ### Option H: Online / HTTPS Exposure (v26.0)
 

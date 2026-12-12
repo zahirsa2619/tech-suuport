@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build v25 companion playbooks (scale to 20,000).
+"""Build companion playbooks (scale to TARGET_COUNT).
 
 Each existing validated playbook is cloned structurally (its decision-tree
 graph, link targets and reachability are preserved verbatim, so structural
@@ -8,18 +8,22 @@ generated and varied: unique realistic symptoms, per-node prompts/actions/
 instructions, per-node diagnostic commands and expected output, severity,
 os_family, keywords and tags.
 
-Every companion gets a new unique id in the V25-##### range. Running this
+Every companion gets a new unique id in a V##-##### range. Running this
 script rewrites databank.json with the appended companions, taking the databank
-to TARGET_COUNT entries. Take a backup first.
+to TARGET_COUNT entries, and rewrites the embedded databank.json.gz (gzip level
+9) that main.go //go:embeds at build time. Take a backup first.
 """
 
 import copy
+import gzip
 import itertools
 import json
+import os
 import re
 import sys
 
 SRC = "databank.json"
+GZ = "databank.json.gz"
 TARGET_COUNT = 20000
 
 # Rich, plausible IT symptom phrasings kept generic enough to apply across
@@ -387,6 +391,15 @@ def main():
     with open(SRC, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=2, ensure_ascii=False)
     print("wrote %s" % SRC)
+
+    # Keep the embedded databank.json.gz in sync so main.go's //go:embed at
+    # build time always embeds the latest 20,000-playbook databank. The raw
+    # databank.json is git-ignored (only the compressed artifact is tracked).
+    with gzip.open(GZ, "wb", compresslevel=9) as fh:
+        with open(SRC, "rb") as src:
+            fh.write(src.read())
+    print("wrote %s (%.1f MiB)" % (
+        GZ, os.path.getsize(GZ) / (1024 * 1024)))
 
 
 if __name__ == "__main__":

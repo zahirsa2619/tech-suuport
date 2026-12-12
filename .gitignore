@@ -2,6 +2,9 @@ IT_Troubleshooter
 IT_Troubleshooter_Portable.exe
 troubleshooter
 backups/
+# Dark to embed at build time is databank.json.gz; the large raw databank is
+# generated locally by build_playbooks.py and intentionally not tracked.
+databank.json
 tickets.json
 branding.json
 __pycache__/

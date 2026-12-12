@@ -7,7 +7,9 @@ WORKDIR /src
 COPY go.mod ./
 COPY . .
 
-# The databank is embedded at build time via //go:embed databank.json.
+# The databank is embedded at build time via //go:embed databank.json.gz
+# (compressed ~2.8 MB), so the build and runtime image never need the large
+# raw databank.json present.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -trimpath -o /out/IT_Troubleshooter .
 
 # Stage 2: minimal, hardened runtime image.

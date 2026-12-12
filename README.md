@@ -1,9 +1,11 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v27.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v28.0)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
 
 A fast, zero-dependency IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
 Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) — and now optionally exposed **online over HTTPS** — and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 20,000 validated L1, L2, and L3 playbooks baked directly into the binary.
+
+**v28.0** compresses the embedded playbook databank. The 20,000-playbook `databank.json` is now gzip-compressed into a **~2.8 MB `databank.json.gz`** that is embedded via `//go:embed` and decompressed lazily into memory (thread-safe, cached) on first use. The raw `databank.json` is no longer tracked in Git — only the compressed artifact ships — and the Linux binary drops to ~14 MB (was ~95 MB) while the portable Windows .exe shrinks accordingly (~4 MB). Runtime behavior is unchanged: a `databank.json` on disk still overrides the embedded default (served with ETags and gzip), and with no disk file the embedded compressed databank is decompressed on demand. `build_playbooks.py` now rewrites `databank.json.gz` alongside `databank.json` so both stay in sync.
 
 **v27.0** adds a full **Remote Desktop Control** tier to the Remote Diagnostics agent: live **screen streaming** to the operator console plus consent-gated **mouse/keyboard control** and **two-way file transfer**. The on-device `agent.ps1` / `agent.sh` agents now capture a low-latency screen frame (Windows GDI JPEG on PowerShell, `scrot`/`import`/macOS `screencapture` on Bash) and upload it to `/api/remote/frame`, which the console displays on a live canvas. The operator can toggle **Enable mouse/kbd control** and, once the on-device user consents, move/click/double-click/right-click/scroll and type text; input events are queued (`/api/remote/input`, FIFO) and replayed on the target when enabled. Both directions support file transfer up to **25 MB per file** (80 MB/session): the operator can **Push File** to the target's `Downloads/IT_Support/` and view/collect agent uploads (screenshots, logs, patches). Every session's screen+input+file feature is gated behind a one-time on-device **[Y/N]** prompt with an instant **Ctrl+C kill-switch**; the state is independent of command-run consent. The **Playbook Runner** gained a **Push to Remote PC** button that sends any command step straight to the paired agent as a queued task. All of this remains **zero external Go dependencies**.
 
@@ -31,7 +33,7 @@ Core Capabilities
 • Multi-Page Hash Routing & Multi-Job Park/Resume: Juggle multiple calls simultaneously—park an active diagnostic session, handle an urgent call, and resume at the exact node and scratchpad state (persisted in localStorage).
 • Offline Field Dispatch & QR Code Sync: Print white-paper Field Dispatch Worksheets with embedded offline QR codes (GET /api/qr) for off-grid site repairs; scan the QR code upon return to jump straight to that playbook's Log Field Repair form.
 • Physical Book Publisher: Export any tier (L1, L2, L3), category, or the entire 20,000-playbook encyclopedia as a print-ready book with a cover page, auto-generated table of contents, and chapter dividers.
-• Pure Go Single-File Portability: Compiles to a single standalone Linux binary and a standalone Windows .exe (//go:embed databank.json) requiring zero external runtimes, databases, or internet access.
+• Pure Go Single-File Portability: Compiles to a single standalone Linux binary and a standalone Windows .exe (//go:embed databank.json.gz, the 20,000-playbook databank embedded compressed at ~2.8 MB and decompressed lazily at runtime) requiring zero external runtimes, databases, or internet access.
 • Server-Driven Triage UI: The home grid renders playbooks directly from `/api/databank` using 152-domain filter dropdown, debounced live search, and "Page N of M" pagination controls (60 playbooks per page) with a "Searching…" status indicator. v23.0 adds a 3-tier Filter bar (Category / Severity / OS Family) so operators can narrow by `severity` (P1–P4) and OS family (`os`). Category, severity, OS, paging, and search are all served server-side.
 • One-Click Command Copy + Runbook Export: Every terminal command block is copied to the clipboard with a single click. The grid's one-click `JSON` and `Runbook (MD)` buttons export the current filtered playbook set (full match set, not just the visible page) as downloadable JSON or a formatted Markdown runbook with intake steps, common diagnostics, and the full decision tree.
 • Bookmarks & Favorites (v24.0): Star (★) any playbook card or open session to save it as a favorite, stored locally in the browser (`it_troubleshooter_bookmarks`). Toggle the `★ Bookmarked (N)` pill to filter the grid to favorites only, or export the favorited set as `Bookmarks JSON` / `Bookmarks MD` from the grid toolbar.
@@ -55,7 +57,7 @@ bash
 gofmt -w main.go && go vet ./...
 go build -ldflags="-s -w" -o IT_Troubleshooter .
 
-# Cross-compile standalone Windows portable executable (20,000 playbooks embedded)
+# Cross-compile standalone Windows portable executable (20,000 playbooks embedded, compressed databank)
 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o IT_Troubleshooter_Portable.exe .
 
 # Manage the systemd service

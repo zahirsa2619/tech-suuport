@@ -32,15 +32,40 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v27.0"
+const APP_VERSION = "v28.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
 // full databank so existing clients keep working unchanged.
 const PAGE_SIZE = 60
 
-//go:embed databank.json
-var embeddedDatabank []byte
+//go:embed databank.json.gz
+var embeddedDatabankGZ []byte
+
+// embeddedDatabankOnce caches the decompressed databank so the gzip
+// decompression helper runs exactly once per process (thread-safe via
+// sync.OnceValues).
+var embeddedDatabankOnce = sync.OnceValues(getEmbeddedDatabankUncached)
+
+// getEmbeddedDatabank returns the decompressed, embedded default databank
+// payload. It is cached after the first call and is safe for concurrent use.
+// It is used as the fallback when no databank.json exists on disk (fresh
+// install, binary-only packaging).
+func getEmbeddedDatabank() ([]byte, error) {
+	return embeddedDatabankOnce()
+}
+
+// getEmbeddedDatabankUncached decompresses the embedded databank.json.gz from
+// memory on its first invocation. Callers must go through the cached
+// getEmbeddedDatabank helper.
+func getEmbeddedDatabankUncached() ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(embeddedDatabankGZ))
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+	return io.ReadAll(zr)
+}
 
 const databankFile = "databank.json"
 const ticketsFile = "tickets.json"
@@ -1777,6 +1802,27 @@ func (b *databankRespCache) build() snapshot {
 		// Non-structured payload: not cacheable under the same shape.
 		return s
 	}
+	return snapshotFromTrees(trees, fi.ModTime())
+}
+
+// buildEmbedded derives a cached snapshot from the embedded databank (in memory,
+// no disk file required). It decompresses the embedded default and serves as
+// the fallback so the Triage UI still loads on a fresh install / binary-only
+// deployment with no databank.json on disk.
+func (b *databankRespCache) buildEmbedded() snapshot {
+	var trees []Tree
+	if data, err := getEmbeddedDatabank(); err != nil {
+		return snapshot{}
+	} else if json.Unmarshal(data, &trees) != nil {
+		return snapshot{}
+	}
+	return snapshotFromTrees(trees, time.Time{})
+}
+
+// snapshotFromTrees normalizes a parsed tree slice and derives every cached
+// value (raw/gzip payloads and ETag) without holding the cache lock.
+func snapshotFromTrees(trees []Tree, modTime time.Time) snapshot {
+	s := snapshot{modTime: modTime}
 	for i := range trees {
 		if trees[i].SupportLevel == "" || !validSupportLevels[trees[i].SupportLevel] {
 			trees[i].SupportLevel = normalizeSupportLevel(trees[i].SupportLevel)
@@ -1784,7 +1830,7 @@ func (b *databankRespCache) build() snapshot {
 	}
 	payload, err := json.MarshalIndent(trees, "", "  ")
 	if err != nil {
-		return s
+		return snapshot{}
 	}
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -1815,18 +1861,29 @@ func (b *databankRespCache) swap(s snapshot) {
 }
 
 // load returns a copy of the current cached snapshot fields if the cache is
-// fresh (matches databank.json's mtime), first rebuilding it from disk when the
-// file changed or was never loaded. On an unreadable or non-structured file it
-// returns ok=false and the caller falls through to buffered serving.
+// fresh, first rebuilding it when databank.json changed or was never loaded.
+//
+// Freshness is tracked by the snapshot's modTime: a disk-derived snapshot carries
+// databank.json's mtime and is refreshed when that file changes; an
+// embedded-derived snapshot (built from databank.json.gz when no disk file is
+// present) carries a zero modTime and is served for the process lifetime, since
+// it cannot go stale on disk.
 func (b *databankRespCache) load() snapshot {
 	var s snapshot
 	b.mu.Lock()
 	mtime := b.modTime
 	cached := b.raw != nil
 	b.mu.Unlock()
+	fi, statErr := os.Stat(databankFile)
 
 	if cached {
-		if fi, err := os.Stat(databankFile); err == nil && fi.ModTime().Equal(mtime) {
+		diskFresh := statErr == nil && fi.ModTime().Equal(mtime)
+		// A populated cache is served when it is fresh from disk (mtime match) or
+		// when it is an embedded-derived snapshot — a zero modTime marks the
+		// embedded fallback, which cannot go stale. A disk-derived snapshot with
+		// no matching databank.json on disk (missing or changed) must fall
+		// through so the embedded databank is served instead of stale disk data.
+		if diskFresh || (statErr != nil && mtime.IsZero()) {
 			b.mu.Lock()
 			s.trees = b.trees
 			s.raw = b.raw
@@ -1838,6 +1895,16 @@ func (b *databankRespCache) load() snapshot {
 			b.mu.Unlock()
 			return s
 		}
+	}
+
+	if statErr != nil {
+		// No databank.json on disk (fresh install, binary-only packaging):
+		// derive the snapshot from the embedded compressed databank.
+		fresh := b.buildEmbedded()
+		if fresh.ok {
+			b.swap(fresh)
+		}
+		return fresh
 	}
 
 	fresh := b.build()
@@ -1910,7 +1977,15 @@ func handleGetDatabank(w http.ResponseWriter, r *http.Request) {
 		} else {
 			// No databank.json on disk (fresh install, binary-only packaging):
 			// serve the embedded default snapshot so the Triage UI still loads.
-			data = embeddedDatabank
+			embedded, err := getEmbeddedDatabank()
+			if err != nil {
+				// The embedded fallback (trusted build-time data) could not be
+				// decompressed: surface the failure instead of serving an empty
+				// "null" payload to the Triage UI.
+				http.Error(w, "embedded databank unavailable: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			data = embedded
 		}
 		if json.Unmarshal(data, &trees) != nil {
 			// not JSON-structured for normalisation: serve verbatim (pagination
@@ -2117,7 +2192,9 @@ func handleDomains(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(data, &loaded)
 		}
 		if len(loaded) == 0 {
-			_ = json.Unmarshal(embeddedDatabank, &loaded)
+			if data, err := getEmbeddedDatabank(); err == nil {
+				_ = json.Unmarshal(data, &loaded)
+			}
 		}
 		trees = loaded
 	}
@@ -2250,14 +2327,16 @@ type importResult struct {
 func loadDatabank() ([]Tree, error) {
 	data, err := os.ReadFile(databankFile)
 	if err != nil {
-		data = embeddedDatabank
+		if data, err = getEmbeddedDatabank(); err != nil {
+			data = nil
+		}
 	}
 	var trees []Tree
 	if err := json.Unmarshal(data, &trees); err != nil {
 		// File is corrupt or not ready; fall back to the embedded default so the
 		// importer never merges into an empty/nil baseline.
-		if len(embeddedDatabank) > 0 {
-			_ = json.Unmarshal(embeddedDatabank, &trees)
+		if data, err = getEmbeddedDatabank(); err == nil {
+			_ = json.Unmarshal(data, &trees)
 		}
 		if trees == nil {
 			trees = []Tree{}

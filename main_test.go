@@ -11,10 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mockTrees builds n synthetic playbook trees with unique IDs and a fixed
@@ -43,21 +43,26 @@ func decodeTrees(t *testing.T, body []byte) []Tree {
 	return trees
 }
 
-// seedDatabankCache builds a fresh snapshot from the real databank.json and
-// swaps it into the package-global databankCache. This lets HTTP fast-path and
-// handler tests reuse the cached parsed slice instead of re-reading 84 MB.
-// It t.Fatals if databank.json cannot be parsed as a structured tree array.
+// seedDatabankCache builds a fresh snapshot from the databank and swaps it into
+// the package-global databankCache. This lets HTTP fast-path and handler tests
+// reuse the cached parsed slice instead of re-reading the 84 MB payload. It
+// prefers the on-disk databank.json (matching the runtime fast path) and falls
+// back to the embedded databank.json.gz when no disk file is present (fresh
+// checkout / CI). It t.Fatals if neither source produces a cacheable snapshot.
 func seedDatabankCache(t *testing.T) snapshot {
 	t.Helper()
 	// Reuse an already-fresh global cache so multiple tests don't each re-read
-	// and re-gzip the ~84 MB databank. load() only rebuilds when the file mtime
+	// and re-gzip the databank. load() only rebuilds when the file mtime
 	// changed or the cache is empty.
 	if s := databankCache.load(); s.ok {
 		return s
 	}
 	s := databankCache.build()
 	if !s.ok {
-		t.Fatalf("databank.json did not produce a cacheable snapshot (missing or non-structured?)")
+		s = databankCache.buildEmbedded()
+	}
+	if !s.ok {
+		t.Fatalf("databank did not produce a cacheable snapshot (missing on disk and embedded copy unusable?)")
 	}
 	databankCache.swap(s)
 	return s
@@ -156,26 +161,30 @@ func TestPageTreePayloadOverflowGuard(t *testing.T) {
 }
 
 // TestDatabankJSONInvariant is the dedicated invariant check on the bundled
-// databank.json: it loads, normalizes nothing, and asserts the expected shape.
-// HTTP tests below derive totals dynamically from this same file instead of
-// hardcoding the playbook count, so the page counts track whatever
-// databank.json actually holds.
+// databank: it decompresses the embedded databank.json.gz via
+// getEmbeddedDatabank(), normalizes nothing, and asserts the expected shape.
+// HTTP tests below derive totals dynamically from this same data instead of
+// hardcoding the playbook count, so the page counts track whatever the
+// embedded databank actually holds.
 func TestDatabankJSONInvariant(t *testing.T) {
-	data, err := os.ReadFile(databankFile)
+	data, err := getEmbeddedDatabank()
 	if err != nil {
-		t.Fatalf("databank.json missing: %v (run from the module root)", err)
+		t.Fatalf("embedded databank does not decompress: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("embedded databank decompressed to an empty payload")
 	}
 	var all []Tree
 	if err := json.Unmarshal(data, &all); err != nil {
-		t.Fatalf("databank.json does not parse: %v", err)
+		t.Fatalf("embedded databank does not parse: %v", err)
 	}
 	if len(all) == 0 {
-		t.Fatal("databank.json is empty")
+		t.Fatal("embedded databank is empty")
 	}
-	// v25 release target: exactly 20,000 playbooks in the bundled databank.
+	// v28 release target: exactly 20,000 playbooks in the bundled databank.
 	const wantPlaybooks = 20000
 	if len(all) != wantPlaybooks {
-		t.Errorf("databank.json has %d playbooks, want %d", len(all), wantPlaybooks)
+		t.Errorf("embedded databank has %d playbooks, want %d", len(all), wantPlaybooks)
 	}
 	wantPages := (wantPlaybooks + PAGE_SIZE - 1) / PAGE_SIZE
 	if wantPages < 2 {
@@ -187,7 +196,7 @@ func TestDatabankJSONInvariant(t *testing.T) {
 		t.Errorf("expected %d pages at PAGE_SIZE=%d, want 334", wantPages, PAGE_SIZE)
 	}
 	if PAGE_SIZE == 60 && len(all)%PAGE_SIZE != 20 {
-		t.Errorf("databank.json page remainder at PAGE_SIZE=60 should be 20, got %d", len(all)%PAGE_SIZE)
+		t.Errorf("embedded databank page remainder at PAGE_SIZE=60 should be 20, got %d", len(all)%PAGE_SIZE)
 	}
 	ids := make(map[string]struct{}, len(all))
 	categories := make(map[string]struct{})
@@ -206,10 +215,42 @@ func TestDatabankJSONInvariant(t *testing.T) {
 		}
 	}
 	if len(ids) != len(all) {
-		t.Errorf("databank.json ids are not unique: %d unique ids for %d playbooks", len(ids), len(all))
+		t.Errorf("embedded databank ids are not unique: %d unique ids for %d playbooks", len(ids), len(all))
 	}
-	if len(categories) == 0 {
-		t.Error("databank.json has no categories")
+	if len(categories) != 152 {
+		t.Errorf("embedded databank has %d categories, want 152", len(categories))
+	}
+}
+
+// TestLoadCacheFreshnessRegression pins the cache-freshness fix in load():
+// a disk-derived snapshot (non-zero modTime) must NOT be served when it no
+// longer matches databank.json on disk (or the file is gone), so the server
+// fails over to the embedded databank instead of serving stale disk data. It
+// uses a synthetic non-zero modTime guaranteed to differ from any real file.
+func TestLoadCacheFreshnessRegression(t *testing.T) {
+	fakeDiskMod := time.Unix(0, 0).UTC()
+
+	restore := func() {
+		databankCache.mu.Lock()
+		databankCache.raw = nil
+		databankCache.modTime = time.Time{}
+		databankCache.trees = nil
+		databankCache.gzip = nil
+		databankCache.etag = ""
+		databankCache.total = 0
+		databankCache.mu.Unlock()
+	}
+	defer restore()
+
+	// Swap in a disk-derived-style snapshot with a non-zero modTime. Because
+	// this modTime can never match the real databank.json (nor a fresh install's
+	// absent file), load() must fall through and NOT return this fake snapshot.
+	diskStyle := snapshotFromTrees(mockTrees(3), fakeDiskMod)
+	diskStyle.ok = true
+	databankCache.swap(diskStyle)
+
+	if got := databankCache.load(); got.ok && got.modTime.Equal(fakeDiskMod) {
+		t.Errorf("load() served a stale disk-derived snapshot (modTime %v) with no matching disk file; want rebuild/embedded fallback", got.modTime)
 	}
 }
 
