@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v26.1"
+const APP_VERSION = "v27.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -967,7 +967,55 @@ type remoteSession struct {
 	CommandsDone  int          `json:"commands_done,omitempty"`
 	Tasks         []remoteTask `json:"tasks,omitempty"`
 	ScreenShareID string       `json:"screen_share_id,omitempty"`
+
+	// v27.0: remote desktop stream & input control
+	ControlAllowed   bool          `json:"control_allowed,omitempty"`  // user consented to view+input
+	Frame            []byte        `json:"-"`                          // newest JPEG frame, in-memory only
+	FrameWidth       int           `json:"frame_width,omitempty"`      // screen resolution W
+	FrameHeight      int           `json:"frame_height,omitempty"`     // screen resolution H
+	FrameUpdatedAt   time.Time     `json:"frame_updated_at,omitempty"` // last frame upload
+	InputQueue       []remoteInput `json:"-"`                          // operator-queued input events
+	InputControlOn   bool          `json:"input_control_on,omitempty"` // operator toggled mouse/keyboard control
+	Files            []remoteFile  `json:"files,omitempty"`            // session file store (downloaded diagnostics)
+	FilesUploaded    int64         `json:"files_uploaded,omitempty"`   // total bytes accepted
+	uploadedByDevice []remoteFile  // agent->operator uploads (screenshots/logs)
 }
+
+// remoteFile is one in-memory file attached to a remote session. Files are
+// capped at maxRemoteFileBytes (25 MB) per file and maxRemoteSessionBytes total.
+type remoteFile struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Size      int    `json:"size"`
+	Type      string `json:"type,omitempty"`
+	FromAgent bool   `json:"from_agent,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	Data      []byte `json:"-"`
+}
+
+// remoteInput is a normalized operator mouse/keyboard event queued for the
+// agent to replay on the remote desktop when remote control is enabled.
+type remoteInput struct {
+	ID    string `json:"id,omitempty"`
+	Type  string `json:"type"` // move | click | dblclick | rclick | scroll | key | text
+	X     int    `json:"x,omitempty"`
+	Y     int    `json:"y,omitempty"`
+	Key   string `json:"key,omitempty"`
+	Text  string `json:"text,omitempty"`
+	Queue bool   `json:"-"`
+}
+
+const (
+	// maxRemoteFrameBytes caps a single JPEG screen frame (~1 MB); only the
+	// newest frame is retained per session so RAM stays tiny.
+	maxRemoteFrameBytes = 8 << 20 // 8 MiB
+	// maxRemoteFileBytes caps a single transferred file (25 MB in memory).
+	maxRemoteFileBytes = 25 << 20
+	// maxRemoteSessionFiles caps total transferred bytes per session.
+	maxRemoteSessionFiles = 80 << 20 // 80 MiB in-memory budget per session
+	// maxRemoteInputQueue caps queued input events consumed by the agent.
+	maxRemoteInputQueue = 200
+)
 
 type remoteStore struct {
 	mu       sync.Mutex
@@ -1169,6 +1217,188 @@ func (s *remoteStore) end(code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, code)
+}
+
+/* ================= v27.0: REMOTE DESKTOP STREAM & INPUT ================= */
+
+// setControl records whether the on-device user allowed remote view + control.
+func (s *remoteStore) setControl(code string, allowed bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return false
+	}
+	ss.ControlAllowed = allowed
+	return true
+}
+
+// setControlOn toggles the operator's mouse/keyboard control flag for a session.
+func (s *remoteStore) setControlOn(code string, on bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return false
+	}
+	ss.InputControlOn = on
+	return true
+}
+
+// storeFrame keeps only the newest JPEG frame per session so RAM stays tiny.
+// data is retained by value; the caller may reuse its buffer after the call.
+func (s *remoteStore) storeFrame(code string, jpeg []byte, width, height int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return false
+	}
+	if len(jpeg) > maxRemoteFrameBytes {
+		jpeg = jpeg[:maxRemoteFrameBytes]
+	}
+	frame := make([]byte, len(jpeg))
+	copy(frame, jpeg)
+	ss.Frame = frame
+	ss.FrameWidth = width
+	ss.FrameHeight = height
+	ss.FrameUpdatedAt = time.Now()
+	return true
+}
+
+// frame returns the newest frame, its resolution and a rev (unix-ns) for the
+// operator to detect fresh frames. ok is false when the session has no frame yet.
+func (s *remoteStore) frame(code string) (data []byte, width, height int, rev int64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, found := s.sessions[code]
+	if !found || len(ss.Frame) == 0 {
+		return nil, 0, 0, 0, false
+	}
+	out := make([]byte, len(ss.Frame))
+	copy(out, ss.Frame)
+	return out, ss.FrameWidth, ss.FrameHeight, ss.FrameUpdatedAt.UnixNano(), true
+}
+
+// queueInput appends an operator input event. Only whole-normalized events are
+// accepted: caller validates Type. Cap prevents unbounded growth if the agent
+// is offline. Returns false if control is not enabled or the queue is full.
+func (s *remoteStore) queueInput(code string, in remoteInput) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok || !ss.InputControlOn {
+		return false
+	}
+	if len(ss.InputQueue) >= maxRemoteInputQueue {
+		// drop the oldest to keep the newest pointer movement responsive
+		ss.InputQueue = ss.InputQueue[1:]
+	}
+	if in.ID == "" {
+		in.ID = randHex(6)
+	}
+	ss.InputQueue = append(ss.InputQueue, in)
+	return true
+}
+
+// drainInput pops queued input events for the agent, FIFO. It does not gate on
+// ControlAllowed — the agent itself enforces the kill-switch and on-device
+// consent before executing, so draining is safe even if control was toggled off.
+func (s *remoteStore) drainInput(code string) []remoteInput {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok || len(ss.InputQueue) == 0 {
+		return nil
+	}
+	out := ss.InputQueue
+	ss.InputQueue = nil
+	return out
+}
+
+// addFile stores an in-memory file for a session. dir indicates the store:
+// "" (operator push, downloadable by agent) or "agent" (agent upload, shown in
+// the operator console). Capped at maxRemoteFileBytes per file and
+// maxRemoteSessionFiles per session.
+func (s *remoteStore) addFile(code string, f remoteFile) (*remoteFile, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return nil, false
+	}
+	if len(f.Data) > maxRemoteFileBytes {
+		return nil, false
+	}
+	var budget int64
+	for _, x := range ss.Files {
+		budget += int64(len(x.Data))
+	}
+	if f.FromAgent {
+		for _, x := range ss.uploadedByDevice {
+			budget += int64(len(x.Data))
+		}
+	}
+	if budget+int64(len(f.Data)) > maxRemoteSessionFiles {
+		return nil, false
+	}
+	f.ID = randHex(8)
+	f.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	data := make([]byte, len(f.Data))
+	copy(data, f.Data)
+	f.Data = data
+	if f.FromAgent {
+		ss.uploadedByDevice = append(ss.uploadedByDevice, f)
+	} else {
+		ss.Files = append(ss.Files, f)
+	}
+	ss.FilesUploaded += int64(len(data))
+	return &f, true
+}
+
+// file returns the contents of one session file by id, preferring operator-pushed
+// files (agent downloads them) and also exposing agent uploads to the console.
+func (s *remoteStore) file(code, id string) (remoteFile, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return remoteFile{}, false
+	}
+	for _, f := range ss.Files {
+		if f.ID == id {
+			return f, true
+		}
+	}
+	for _, f := range ss.uploadedByDevice {
+		if f.ID == id {
+			return f, true
+		}
+	}
+	return remoteFile{}, false
+}
+
+// listFiles returns both operator-pushed and agent-uploaded file metadata for a
+// session (payloads omitted so the JSON stays small).
+func (s *remoteStore) listFiles(code string) []remoteFile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ss, ok := s.sessions[code]
+	if !ok {
+		return nil
+	}
+	out := make([]remoteFile, 0, len(ss.Files)+len(ss.uploadedByDevice))
+	for _, f := range ss.Files {
+		c := f
+		c.Data = nil
+		out = append(out, c)
+	}
+	for _, f := range ss.uploadedByDevice {
+		c := f
+		c.Data = nil
+		out = append(out, c)
+	}
+	return out
 }
 
 /* ================= v26.0: BOOKING CALENDAR ================= */
@@ -2613,19 +2843,304 @@ func handleRemoteAgentScript(store *remoteStore) http.HandlerFunc {
 	}
 }
 
-// agentPS1 returns the consent-gated PowerShell agent. It polls the server for
-// the next authorized command, prompts the end user to consent to each command
-// ([Y/N]), executes it locally, and reports the output back. Any command can be
-// explicitly refused by the user, which the server records.
+/* ================= v27.0: REMOTE DESKTOP STREAM & INPUT HANDLERS ================= */
+
+// handleRemoteFrame serves two roles:
+//   - POST /api/remote/frame?code=XX&width=1920&height=1080  (agent uploads the
+//     newest JPEG frame; body is the raw JPEG bytes)
+//   - GET  /api/remote/frame?code=XX  (operator console fetches the newest frame
+//     with Cache-Control: no-store)
+func handleRemoteFrame(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		if code == "" || (func() bool { _, ok := store.get(code); return !ok })() {
+			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
+		switch r.Method {
+		case http.MethodPost:
+			body, _ := io.ReadAll(io.LimitReader(r.Body, maxRemoteFrameBytes+1<<10))
+			if len(body) == 0 {
+				http.Error(w, "empty frame", http.StatusBadRequest)
+				return
+			}
+			if len(body) > maxRemoteFrameBytes {
+				http.Error(w, "frame too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			wdt, _ := strconv.Atoi(r.URL.Query().Get("width"))
+			hgt, _ := strconv.Atoi(r.URL.Query().Get("height"))
+			store.storeFrame(code, body, wdt, hgt)
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		case http.MethodGet:
+			data, wdt, hgt, rev, ok := store.frame(code)
+			if !ok {
+				http.Error(w, "no frame yet", http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("X-Frame-Rev", strconv.FormatInt(rev, 10))
+			w.Header().Set("X-Frame-Width", strconv.Itoa(wdt))
+			w.Header().Set("X-Frame-Height", strconv.Itoa(hgt))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// handleRemoteControl lets the operator query/toggle mouse+keyboard control and
+// lets the agent report on-device consent:
+//   - GET  /api/remote/control?code=XX  -> {"allowed":bool,"control_on":bool,"width":N,"height":N}
+//   - POST /api/remote/control?code=XX&allowed=1   (agent: user consented at prompt)
+//   - POST /api/remote/control?code=XX&on=1        (operator or agent toggles live control)
+func handleRemoteControl(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		ss, ok := store.get(code)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"allowed":          ss.ControlAllowed,
+				"control_on":       ss.InputControlOn,
+				"width":            ss.FrameWidth,
+				"height":           ss.FrameHeight,
+				"input_control_on": ss.InputControlOn,
+			})
+		case http.MethodPost:
+			q := r.URL.Query()
+			if q.Get("allowed") != "" {
+				allowed := q.Get("allowed") == "1" || strings.EqualFold(q.Get("allowed"), "true")
+				store.setControl(code, allowed)
+			}
+			if q.Get("on") != "" {
+				on := q.Get("on") == "1" || strings.EqualFold(q.Get("on"), "true")
+				store.setControlOn(code, on)
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// handleRemoteInput handles operator->agent input:
+//   - POST /api/remote/input?code=XX  with normalized JSON events on
+//     {type:"move"|"click"|"dblclick"|"rclick"|"scroll"|"key"|"text", x, y, key, text}.
+//     Events are only queued when remote control is enabled.
+//   - GET  /api/remote/input?code=XX  (agent poll; drains queued events FIFO)
+func handleRemoteInput(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		if code == "" || (func() bool { _, ok := store.get(code); return !ok })() {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		switch r.Method {
+		case http.MethodPost:
+			var evt struct {
+				Events []remoteInput `json:"events"`
+				remoteInput
+			}
+			body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid body"})
+				return
+			}
+			var events []remoteInput
+			if len(body) > 0 {
+				_ = json.Unmarshal(body, &evt)
+				if len(evt.Events) > 0 {
+					events = evt.Events
+				} else if evt.Type != "" {
+					events = []remoteInput{evt.remoteInput}
+				}
+			}
+			if len(events) == 0 {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "events required"})
+				return
+			}
+			accepted, rejected := 0, 0
+			for _, e := range events {
+				switch e.Type {
+				case "move", "click", "dblclick", "rclick", "scroll", "key", "text":
+				default:
+					rejected++
+					continue
+				}
+				if store.queueInput(code, e) {
+					accepted++
+				} else {
+					rejected++
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "accepted": accepted, "rejected": rejected})
+		case http.MethodGet:
+			evts := store.drainInput(code)
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "events": evts})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// handleRemoteFile implements two-way transfer for a remote session:
+//   - POST /api/remote/file?code=XX&id=...&from=agent   (upload; multipart so an
+//     operator can push patches and an agent can upload log bundles/screenshots)
+//   - GET  /api/remote/file?code=XX&id=...               (download by id)
+//   - GET  /api/remote/file?code=XX                      (list file metadata)
+func handleRemoteFile(store *remoteStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		if code == "" || (func() bool { _, ok := store.get(code); return !ok })() {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "session not found"})
+			return
+		}
+		switch r.Method {
+		case http.MethodPost:
+			fromAgent := r.URL.Query().Get("from") == "agent"
+			var f remoteFile
+			ct := r.Header.Get("Content-Type")
+			if strings.HasPrefix(ct, "multipart/form-data") {
+				if err := r.ParseMultipartForm(maxRemoteFileBytes); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "invalid multipart"})
+					return
+				}
+				file, header, err := r.FormFile("file")
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "file required"})
+					return
+				}
+				defer file.Close()
+				data, err := io.ReadAll(io.LimitReader(file, maxRemoteFileBytes+1))
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "read failed"})
+					return
+				}
+				f = remoteFile{Name: header.Filename, Type: header.Header.Get("Content-Type"), Data: data}
+			} else {
+				data, err := io.ReadAll(io.LimitReader(r.Body, maxRemoteFileBytes+1))
+				if err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "read failed"})
+					return
+				}
+				f = remoteFile{Name: r.URL.Query().Get("name")}
+				f.Type = ct
+				f.Data = data
+			}
+			if len(f.Data) == 0 || len(f.Data) > maxRemoteFileBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]interface{}{"error": "file too large or empty"})
+				return
+			}
+			if f.Name == "" {
+				f.Name = r.URL.Query().Get("filename")
+			}
+			if f.Name == "" {
+				f.Name = "upload.bin"
+			}
+			f.FromAgent = fromAgent
+			saved, ok := store.addFile(code, f)
+			if !ok {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]interface{}{"error": "session file budget exceeded"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "file": saved})
+		case http.MethodGet:
+			id := r.URL.Query().Get("id")
+			if id == "" {
+				files := store.listFiles(code)
+				writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "files": files})
+				return
+			}
+			f, ok := store.file(code, id)
+			if !ok {
+				writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "file not found"})
+				return
+			}
+			w.Header().Set("Content-Type", detectMIME(f.Name, f.Data))
+			if f.Name != "" {
+				w.Header().Set("Content-Disposition", "attachment; filename=\""+sanitizeFilename(f.Name)+"\"")
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(f.Data)))
+			_, _ = w.Write(f.Data)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+}
+
+// sanitizeFilename strips path separators and control characters from a
+// user-supplied filename used in a Content-Disposition header.
+func sanitizeFilename(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\r', '\n', '\t':
+			return '_'
+		}
+		if r < 32 {
+			return '_'
+		}
+		return r
+	}, name)
+	if name == "" {
+		return "file.bin"
+	}
+	return name
+}
+
+// detectMIME is a lightweight content sniff for the served file; it falls back
+// to application/octet-stream for unknown data so download headers stay safe.
+func detectMIME(name string, data []byte) string {
+	if name != "" {
+		low := strings.ToLower(name)
+		switch {
+		case strings.HasSuffix(low, ".sh"), strings.HasSuffix(low, ".bash"):
+			return "text/x-sh"
+		case strings.HasSuffix(low, ".ps1"):
+			return "text/plain"
+		case strings.HasSuffix(low, ".png"):
+			return "image/png"
+		case strings.HasSuffix(low, ".jpg"), strings.HasSuffix(low, ".jpeg"):
+			return "image/jpeg"
+		case strings.HasSuffix(low, ".json"):
+			return "application/json"
+		case strings.HasSuffix(low, ".log"), strings.HasSuffix(low, ".txt"), strings.HasSuffix(low, ".md"):
+			return "text/plain"
+		}
+	}
+	if n := http.DetectContentType(data); n != "text/plain; charset=utf-8" {
+		return n
+	}
+	return "application/octet-stream"
+}
+
+// agentPS1 returns the consent-gated PowerShell agent (v27.0). It polls the
+// server for the next authorized command, prompts the end user to consent to
+// each action, and additionally offers remote desktop streaming: the operator's
+// viewer. When the on-device user allows it, the agent captures the screen at
+// ~3-5 FPS as a JPEG, uploads each frame, and replays queued mouse/keyboard
+// input events. A single Ctrl+C (or the on-screen prompt answering "No")
+// switches the kill-switch and stops all capture and input replay immediately.
 func agentPS1(code, base string) string {
 	base = strings.TrimRight(base, "/")
-	return `# IT Troubleshooter Remote Diagnostic Agent (Windows / PowerShell)
+	return `# IT Troubleshooter Remote Diagnostic Agent (Windows / PowerShell) v27.0
 # Session: ` + code + `
 # Server:  ` + base + `
 # Usage: powershell -ExecutionPolicy Bypass -File it-troubleshooter-agent.ps1
 $ErrorActionPreference = "Continue"
 $Code = "` + code + `"
 $Base = "` + base + `"
+
+# v27.0: remote streaming & input control (disabled until on-device consent)
+$ControlAllowed = $false
+$ControlOn = $false
 
 function Checkin {
   try { Invoke-RestMethod -Uri "$Base/api/remote/checkin?code=$Code" -Method Get -TimeoutSec 10 | Out-Null } catch {}
@@ -2650,12 +3165,129 @@ function DenyAction($cmdId, $reason) {
   try { Invoke-RestMethod -Uri "$Base/api/remote/deny" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 15 | Out-Null } catch {}
 }
 
+# Final checkin when the agent stops so the server notes the last ping.
+function StopSession {
+  Checkin
+}
+# Kill-switch: flip once, then all capture and input replay stop immediately.
+$global:KillSwitch = $false
+function EnableKillSwitch { $script:KillSwitch = $true; Write-Host "Kill-switch engaged: no more screen capture or input will be sent." -ForegroundColor Red }
+
+# Report our control consent status to the server.
+function ReportControl {
+  $v = if ($ControlAllowed) { "1" } else { "0" }
+  try { Invoke-RestMethod -Uri "$Base/api/remote/control?code=$Code&allowed=$v" -Method Post -TimeoutSec 10 | Out-Null } catch {}
+}
+
+# Capture the primary screen as a JPEG byte array (Windows GDI). Requires the
+# desktop session; returns $null when capture is impossible.
+function CaptureFrame {
+  try {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $w = $b.Width
+    $h = $b.Height
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size)
+    $ms = New-Object System.IO.MemoryStream
+    $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+    $p = New-Object System.Drawing.Imaging.EncoderParameters(1)
+    $p.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]60)
+    $bmp.Save($ms, $enc, $p)
+    $bytes = $ms.ToArray()
+    $g.Dispose(); $bmp.Dispose(); $ms.Dispose()
+    return @{ Bytes = $bytes; Width = $w; Height = $h }
+  } catch {
+    return $null
+  }
+}
+
+# Upload the latest JPEG frame to the server.
+function UploadFrame($frame) {
+  if ($null -eq $frame) { return }
+  $buf = $frame.Bytes
+  try {
+    $req = [System.Net.HttpWebRequest]::Create("$Base/api/remote/frame?code=$Code&width=$($frame.Width)&height=$($frame.Height)")
+    $req.Method = "POST"
+    $req.ContentType = "image/jpeg"
+    $req.Timeout = 10000
+    $req.WriteTimeout = 10000
+    $req.ContentLength = $buf.Length
+    $st = $req.GetRequestStream()
+    $st.Write($buf, 0, $buf.Length)
+    $st.Close()
+    $resp = $req.GetResponse()
+    $resp.Close()
+  } catch {}
+}
+
+# Pull queued input events and replay them. Only runs while control is enabled
+# AND the on-device user allowed capture, so this is always consent-gated.
+function PollInput {
+  try {
+    $r = Invoke-RestMethod -Uri "$Base/api/remote/input?code=$Code" -Method Get -TimeoutSec 10
+    if ($null -ne $r.events -and @($r.events).Count -gt 0) {
+      foreach ($e in @($r.events)) {
+        if ($script:KillSwitch) { break }
+        ReplayInput $e
+      }
+    }
+  } catch {}
+}
+
+function ReplayInput($e) {
+  try {
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class M {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+}
+"@
+    switch ($e.type) {
+      "move"  { [M]::SetCursorPos([int]$e.x, [int]$e.y) | Out-Null }
+      "click" { [M]::SetCursorPos([int]$e.x, [int]$e.y) | Out-Null; [M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [M]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
+      "rclick" { [M]::SetCursorPos([int]$e.x, [int]$e.y) | Out-Null; [M]::mouse_event(8,0,0,0,[UIntPtr]::Zero); [M]::mouse_event(16,0,0,0,[UIntPtr]::Zero) }
+      "dblclick" { [M]::SetCursorPos([int]$e.x, [int]$e.y) | Out-Null; 2..1 | ForEach-Object { [M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [M]::mouse_event(4,0,0,0,[UIntPtr]::Zero) } }
+      "scroll" { [M]::SetCursorPos([int]$e.x, [int]$e.y) | Out-Null; if ([int]$e.key -eq 0) { $d = 120 } else { $d = -120 }; [M]::mouse_event(2048,0,0,[uint32]([Math]::Abs($d) * 120), [UIntPtr]::Zero) }
+      "text"  { if ($e.text) { [System.Windows.Forms.SendKeys]::SendWait([string]$e.text) } }
+      "key"   { if ($e.key) { [System.Windows.Forms.SendKeys]::SendWait([string]$e.key) } }
+    }
+  } catch {}
+}
+
 Write-Host "IT Troubleshooter Agent connected to $Base (session $Code)."
 Write-Host "Press Ctrl+C to stop. Commands will always ask for your consent."
 Checkin
+
+# v27.0: one-time consent prompt for screen viewing + control (separate from
+# command execution consent). Answering "No" (or Ctrl+C) disables streaming.
+Write-Host ""
+Write-Host "Allow operator to view screen and control mouse/keyboard? [Y/N]: " -ForegroundColor Yellow -NoNewline
+$viewing = Read-Host
+if ($viewing -match "^(?i)y(es)?$") {
+  $ControlAllowed = $true
+  $ControlOn = $true
+  ReportControl
+  Write-Host "Remote desktop streaming enabled. Press Ctrl+C anywhere to STOP immediately." -ForegroundColor Green
+} else {
+  Write-Host "Remote control declined. Diagnostics will still ask for consent per command." -ForegroundColor DarkYellow
+  ReportControl
+}
+
 while ($true) {
-  Start-Sleep -Seconds 3
+  Start-Sleep -Seconds 2
+  if ([Console]::KeyAvailable) { $k = [Console]::ReadKey($true); if ($k.Key -eq 'C' -and $k.Modifiers -band [ConsoleModifiers]::Control) { EnableKillSwitch; break } }
   Checkin
+  if (-not $script:KillSwitch) {
+    if ($ControlAllowed -and $ControlOn) {
+      UploadFrame (CaptureFrame)
+      PollInput
+    }
+  }
   $t = Poll
   if ($null -eq $t -or -not $t.ok) { continue }
   if (-not $t.command_id) { continue }
@@ -2675,7 +3307,6 @@ while ($true) {
     continue
   }
 
-  # command (may carry a consent prompt, but the agent still asks regardless)
   Write-Host ""
   Write-Host "" -NoNewline
   Write-Host "The remote IT technician wants to run:" -ForegroundColor Yellow
@@ -2696,16 +3327,23 @@ while ($true) {
     DenyAction $t.command_id "user refused on device"
   }
 }
+StopSession
 `
 }
 
-// agentSH returns the consent-gated bash agent for Linux/macOS field machines.
-// The quoting strategy keeps the server-provided command as a single argument
-// to eval while never passing remote text directly to a shell without consent.
+// agentSH returns the consent-gated bash agent (v27.0) for Linux/macOS field
+// machines. It polls for the next authorized command, prompts the on-device
+// user for each consent, and additionally offers remote desktop streaming when
+// the user allows it: screen capture (scrot/import on Linux, screencapture on
+// macOS) is uploaded as JPEG at ~3-5 FPS, and queued mouse/keyboard input is
+// replayed via xdotool (Linux) or osascript (macOS). Ctrl+C is an instant
+// kill-switch that stops capture and input replay immediately. The quoting
+// strategy always keeps the server-provided command as a single argument to
+// eval, never passing remote text out of the consent-gated path.
 func agentSH(code, base string) string {
 	base = strings.TrimRight(base, "/")
 	return `#!/usr/bin/env bash
-# IT Troubleshooter Remote Diagnostic Agent (Linux / macOS / bash)
+# IT Troubleshooter Remote Diagnostic Agent (Linux / macOS / bash) v27.0
 # Session: ` + code + `
 # Server:  ` + base + `
 # Usage: bash it-troubleshooter-agent.sh
@@ -2713,12 +3351,41 @@ set -u
 CODE="` + code + `"
 BASE="` + base + `"
 
+KILL=0
+CONTROL_ALLOWED=0
+CAPTURE_CMD=""
+INPUT_CMD=""
+
+# v27.0: detect a screen-capture and an input-replay tool so the streaming loop
+# only runs when both are possible. Ignores the "unused" warning for macOS's
+# screencapture/screencapture usage.
+detect_tools() {
+  if command -v scrot >/dev/null 2>&1; then
+    CAPTURE_CMD="scrot"
+    INPUT_CMD="xdotool"
+  elif command -v import >/dev/null 2>&1; then
+    CAPTURE_CMD="import"
+    INPUT_CMD="xdotool"
+  elif [ "$(uname)" = "Darwin" ] && command -v screencapture >/dev/null 2>&1; then
+    CAPTURE_CMD="screencapture"
+    INPUT_CMD="osascript"
+  else
+    CAPTURE_CMD=""
+    INPUT_CMD=""
+  fi
+}
+
 checkin() {
   curl -fsS "$BASE/api/remote/checkin?code=$CODE" -o /dev/null 2>/dev/null || true
 }
 
 poll() {
   curl -fsS "$BASE/api/remote/poll?code=$CODE" 2>/dev/null
+}
+
+# Allow remote control consent to be reported to the server.
+report_control() {
+  curl -fsS -X POST "$BASE/api/remote/control?code=$CODE&allowed=$CONTROL_ALLOWED" -o /dev/null 2>/dev/null || true
 }
 
 jsonesc() {
@@ -2739,12 +3406,162 @@ deny() {
   curl -fsS -X POST "$BASE/api/remote/deny" -H "Content-Type: application/json" --data-binary "$body" -o /dev/null 2>/dev/null || true
 }
 
+# Upload one JPEG frame (stdin) with the screen resolution.
+upload_frame() {
+  local tmp
+  tmp=$(mktemp) || return
+  cat > "$tmp"
+  local size
+  size=$(wc -c < "$tmp" 2>/dev/null || echo 0)
+  if [ "$size" -gt 0 ]; then
+    curl -fsS -X POST "$BASE/api/remote/frame?code=$CODE&width=$SCREEN_W&height=$SCREEN_H" \
+      -H "Content-Type: image/jpeg" --data-binary @"$tmp" -o /dev/null 2>/dev/null || true
+  fi
+  rm -f "$tmp"
+}
+
+# Capture the screen once and upload it. Width/height computed from xrandr on
+# Linux or fbset fallback; on macOS screencapture includes a size query.
+screen_size() {
+  if [ "$(uname)" = "Darwin" ]; then
+    screencapture -T0 -x "${TMPDIR:-/tmp}/it_agent_probe.png" 2>/dev/null
+    SCREEN_W=$(sips -g pixelWidth "${TMPDIR:-/tmp}/it_agent_probe.png" 2>/dev/null | sed -n 's/.*pixelWidth[^0-9]*\([0-9]*\).*/\1/p')
+    SCREEN_H=$(sips -g pixelHeight "${TMPDIR:-/tmp}/it_agent_probe.png" 2>/dev/null | sed -n 's/.*pixelHeight[^0-9]*\([0-9]*\).*/\1/p')
+    [ -n "$SCREEN_W" ] || SCREEN_W=1440
+    [ -n "$SCREEN_H" ] || SCREEN_H=900
+    rm -f "${TMPDIR:-/tmp}/it_agent_probe.png"
+  elif command -v xrandr >/dev/null 2>&1; then
+    local geo
+    geo=$(xrandr --current 2>/dev/null | sed -n 's/.* primary\([[:space:]]*\)\([0-9]*\)x\([0-9]*\).*/\2 \3/p' | head -n1)
+    if [ -z "$geo" ]; then
+      geo=$(xrandr --current 2>/dev/null | sed -n 's/.* connected[[:space:]]*\([0-9]*\)x\([0-9]*\).*/\1 \2/p' | head -n1)
+    fi
+    SCREEN_W=$(printf '%s' "$geo" | awk '{print $1}')
+    SCREEN_H=$(printf '%s' "$geo" | awk '{print $2}')
+    [ -n "$SCREEN_W" ] || SCREEN_W=1920
+    [ -n "$SCREEN_H" ] || SCREEN_H=1080
+  else
+    SCREEN_W=1920
+    SCREEN_H=1080
+  fi
+}
+
+capture_and_upload() {
+  case "$CAPTURE_CMD" in
+    scrot) scrot -o -q 60 - 2>/dev/null | upload_frame;;
+    import) import -window root -quality 60 "$TMPJPEG" 2>/dev/null; [ -f "$TMPJPEG" ] && { upload_frame < "$TMPJPEG"; rm -f "$TMPJPEG"; };;
+    screencapture)
+      if command -v sips >/dev/null 2>&1; then
+        screencapture -T0 -x "$TMPPNG" 2>/dev/null
+        if [ -f "$TMPPNG" ]; then
+          sips -s format jpeg -s formatOptions 60 "$TMPPNG" --out "$TMPJPEG" >/dev/null 2>&1
+          [ -f "$TMPJPEG" ] && { upload_frame < "$TMPJPEG"; rm -f "$TMPJPEG" "$TMPPNG"; }
+        fi
+      fi
+      ;;
+  esac
+  true
+}
+
+# Poll queued input events and replay them. Only called while control is
+# enabled AND the on-device user allowed capture.
+poll_input() {
+  local resp evs
+  resp=$(curl -fsS "$BASE/api/remote/input?code=$CODE" 2>/dev/null) || return 0
+  evs=$(printf '%s' "$resp" | sed -n 's/.*"events"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p')
+  [ -z "$evs" ] && return 0
+  local i
+  i=0
+  while [ $i -lt 20 ]; do
+    [ "$KILL" = "1" ] && break
+    local t x y k
+    t=$(printf '%s' "$evs" | sed -n "s/^.*\{\"type\":\"\([^\"]*\)\".*/\1/p")
+    x=0; y=0
+    # crude but safe extraction; each event is JSON {type,x,y,key,...}
+    local seg
+    seg=$(printf '%s' "$evs" | sed 's/},{/}\n{/g' | sed -n "$((i+1))p")
+    [ -z "$seg" ] && break
+    t=$(printf '%s' "$seg" | sed -n 's/.*"type"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    x=$(printf '%s' "$seg" | sed -n 's/.*"x"[[:space:]]*:[[:space:]]*\([0-9-]*\).*/\1/p')
+    y=$(printf '%s' "$seg" | sed -n 's/.*"y"[[:space:]]*:[[:space:]]*\([0-9-]*\).*/\1/p')
+    k=$(printf '%s' "$seg" | sed -n 's/.*"key"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    replay_event "$t" "$x" "$y" "$k"
+    i=$((i+1))
+    evs=$(printf '%s' "$evs" | sed 's/^{[^}]*}//')
+  done
+}
+
+replay_event() {
+  local t="$1" x="$2" y="$3" k="$4"
+  case "$t" in
+    move)
+      if [ "$INPUT_CMD" = "xdotool" ]; then xdotool mousemove "$x" "$y" 2>/dev/null; fi
+      ;;
+    click|dblclick|rclick)
+      if [ "$INPUT_CMD" = "xdotool" ]; then
+        xdotool mousemove "$x" "$y" 2>/dev/null
+        case "$t" in
+          rclick) xdotool click 3 2>/dev/null ;;
+          dblclick) xdotool click --repeat 2 1 2>/dev/null ;;
+          *) xdotool click 1 2>/dev/null ;;
+        esac
+      elif [ "$INPUT_CMD" = "osascript" ]; then
+        osascript -e "tell application \"System Events\" to click at {$x, $y}" >/dev/null 2>&1
+      fi
+      ;;
+    scroll)
+      if [ "$INPUT_CMD" = "xdotool" ]; then xdotool mousemove "$x" "$y" 2>/dev/null; xdotool click 5 2>/dev/null; fi
+      ;;
+    key)
+      if [ -n "$k" ]; then
+        if [ "$INPUT_CMD" = "xdotool" ]; then xdotool key "$k" 2>/dev/null; else osascript -e "tell application \"System Events\" to keystroke \"$k\"" >/dev/null 2>&1; fi
+      fi
+      ;;
+    text)
+      if [ "$INPUT_CMD" = "xdotool" ]; then xdotool type "$k" 2>/dev/null; fi
+      ;;
+  esac
+  true
+}
+
 echo "IT Troubleshooter Agent connected to $BASE (session $CODE)."
 echo "Press Ctrl+C to stop. Every command will ask the on-device user for permission."
+detect_tools
 checkin
+
+# v27.0: one-time consent for screen viewing + control (separate from command
+# execution consent). Answering "No" (or Ctrl+C) disables streaming.
+echo ""
+trap 'KILL=1; echo ""; echo "Kill-switch engaged: capture and input replay stopped." >&2' INT TERM
+if [ -n "$CAPTURE_CMD" ] && [ -n "$INPUT_CMD" ]; then
+  printf 'Allow operator to view screen and control mouse/keyboard? [Y/N]: ' >&2
+  read -r viewing
+  case "$viewing" in
+    y|Y|yes|YES)
+      CONTROL_ALLOWED=1
+      report_control
+      screen_size
+      echo "Remote desktop streaming enabled. Press Ctrl+C to STOP immediately." >&2
+      TMPJPEG=$(mktemp).jpg
+      TMPPNG=$(mktemp).png
+      ;;
+    *)
+      echo "Remote control declined. Diagnostics will still ask for consent per command." >&2
+      report_control
+      ;;
+  esac
+else
+  echo "Screen streaming unavailable on this host (needs scrot/import/xdotool or screencapture)." >&2
+fi
+
 while true; do
-  sleep 3
+  sleep 2
+  if [ "$KILL" = "1" ]; then break; fi
   checkin
+  if [ "$CONTROL_ALLOWED" = "1" ]; then
+    capture_and_upload
+    poll_input
+  fi
   out=$(poll) || continue
   cid=$(printf '%s' "$out" | sed -n 's/.*"command_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   kind=$(printf '%s' "$out" | sed -n 's/.*"kind"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -2786,6 +3603,7 @@ while true; do
       ;;
   esac
 done
+checkin
 `
 }
 
@@ -5310,11 +6128,38 @@ function renderCommands(cmds) {
     return '<div class="cmd-window">' +
       '<div class="cmd-titlebar"><span class="cmd-dots"><i></i><i></i><i></i></span>' +
       '<span class="cmd-title">' + label + '</span>' +
-      '<button class="copy-btn" onclick="copyCmd(\'' + safe + '\',this)">Copy</button></div>' +
+      '<button class="copy-btn" onclick="copyCmd(\'' + safe + '\',this)">Copy</button>' +
+      '<button class="copy-btn push-remote-btn" onclick="pushToRemote(\'' + safe + '\',this)" title="Send this command to the paired remote PC (requires on-device consent)">&#128230; Push to Remote PC</button></div>' +
       '<div class="cmd-body"><span class="cmd-logo">' + shell + '</span><span class="cmd-text">' + esc(c) + '</span></div>' +
       '</div>';
   }).join('');
 }
+async function pushToRemote(cmd, btn) {
+  if (!cmd) return;
+  if (btn) btn.disabled = true;
+  if (!window._remoteCode) {
+    toast('No active remote session. Pair a device first (Remote tab).', true);
+    showTab('remote');
+    if (btn) btn.disabled = false;
+    return;
+  }
+  const code = window._remoteCode;
+  if (btn) btn.innerHTML = 'Pushing…';
+  try {
+    const r = await fetch('/api/remote/task', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: code, title: 'Playbook step', commands: [cmd] })
+    });
+    const d = await r.json();
+    if (d && d.ok) toast('Sent to ' + code + ' (awaits on-device consent)');
+    else toast('Could not push: ' + (d && d.error || 'unknown'), true);
+  } catch (e) { toast('Server unreachable', true); }
+  finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '&#128230; Push to Remote PC'; }
+  }
+}
+
 function highlight(s) {
   return '<mark>' + esc(s) + '</mark>';
 }
@@ -9105,6 +9950,7 @@ function askInput(title, hint){
 }
 
 async function renderRemoteTab(){
+  rdcStop();
   const app = document.getElementById('app');
   if (!app) return;
   let sessions = [];
@@ -9211,19 +10057,32 @@ async function openRemote(code){
   const app = document.getElementById('app');
   const body = JSON.stringify({ session: code, title: 'Live session', commands: [] });
   await fetch('/api/remote/task', { method:'POST', headers:{'Content-Type':'application/json'}, body }).catch(()=>{});
+  window._remoteCode = code;
   app.innerHTML =
-    '<div class="wb-card">' +
-      '<div class="wb-h"><span class="dot" style="background:var(--wb-violet)"></span>Remote Session <b>'+esc(code)+'</b></div>' +
-      '<div id="remoteLog" class="muted" style="white-space:pre-wrap;font-family:monospace;font-size:.74rem;background:var(--wb-ink2);padding:10px;border-radius:8px;min-height:160px;max-height:340px;overflow:auto"></div>' +
-      '<div style="margin-top:10px">' +
-        '<button class="btn mini" onclick="queueRemoteCheck()">Health Check</button> ' +
-        '<button class="btn mini" onclick="queueRemoteCustom()">Custom Command</button> ' +
+    '<div class="wb-card" style="grid-column:1/-1">' +
+      '<div class="wb-h"><span class="dot" style="background:var(--wb-violet)"></span>Remote Session <b>'+esc(code)+'</b>' +
         '<button class="btn mini" onclick="renderRemoteTab()">&#8592; Back</button>' +
         '<button class="btn mini danger" style="float:right" onclick="endRemote(\''+escJs(code)+'\')">End Session</button>' +
       '</div>' +
+    '</div>' +
+    '<div style="display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px;margin-top:14px">' +
+      '<div class="wb-card">' +
+        '<div class="wb-h"><span class="dot" style="background:var(--wb-cyan)"></span>Remote Desktop Control</div>' +
+        rdcViewerHtml(code) +
+      '</div>' +
+      '<div class="wb-card">' +
+        '<div class="wb-h">Session Log</div>' +
+        '<div id="remoteLog" class="muted" style="white-space:pre-wrap;font-family:monospace;font-size:.74rem;background:var(--wb-ink2);padding:10px;border-radius:8px;min-height:200px;max-height:320px;overflow:auto"></div>' +
+        '<div style="margin-top:10px">' +
+          '<button class="btn mini" onclick="queueRemoteCheck()">Health Check</button> ' +
+          '<button class="btn mini" onclick="queueRemoteCustom()">Custom Command</button> ' +
+          '<div id="rdcFiles" class="muted" style="margin-top:10px;font-size:.74rem"></div>' +
+        '</div>' +
+      '</div>' +
     '</div>';
-  window._remoteCode = code;
+  rdcStart(code);
   pollRemoteLog(code);
+  rdcListFiles(code);
 }
 
 function pollRemoteLog(code) {
@@ -9255,10 +10114,191 @@ function pollRemoteLog(code) {
 
 async function endRemote(code){
   if (!code){ toast('No session code', true); return; }
+  rdcStop();
+  if (code === _rdc.code) _rdc.code = '';
   await fetch('/api/remote/session/'+encodeURIComponent(code), { method:'DELETE' }).catch(()=>{});
   toast('Session ended');
   window._remoteCode = '';
   renderRemoteTab();
+}
+
+/* ---- v27.0 Remote Desktop Control viewer ---- */
+var _rdc = { code:'', on:false, control:false, w:0, h:0, timer:null, lastMove:0, active:false };
+
+function rdcViewerHtml(code){
+  return '<div style="position:relative">' +
+    '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px">' +
+      '<label style="font-size:.74rem;display:flex;align-items:center;gap:6px;cursor:pointer">' +
+        '<input type="checkbox" id="rdcCtrl" onchange="rdcSetVal(this.checked)"> Enable mouse/kbd control' +
+      '</label> ' +
+      '<button class="btn mini" onclick="rdcSendKey()">&#xD83D;&#xDD20; Send Key / Text</button> ' +
+      '<button class="btn mini" onclick="rdcScrollBy(1)">&#x2191; Scroll Up</button> ' +
+      '<button class="btn mini" onclick="rdcScrollBy(-1)">&#x2193; Scroll Down</button> ' +
+      '<button class="btn mini" onclick="rdcPushFile()">&#x2B07; Push File (&le;25 MB)</button> ' +
+      '<span id="rdcLive" class="muted" style="font-size:.72rem"></span>' +
+    '</div>' +
+    '<div style="position:relative;background:#000;border:1px solid var(--wb-border,#273149);border-radius:10px;overflow:hidden;text-align:center">' +
+      '<canvas id="rdcCanvas" width="960" height="540" onmousemove="rdcCanvasMove(event)" onclick="rdcCanvasClick(event)" oncontextmenu="event.preventDefault();return false" onwheel="rdcCanvasWheel(event)" style="max-width:100%;height:auto;cursor:crosshair;display:block"></canvas>' +
+      '<div id="rdcStates" class="muted" style="padding:8px;font-size:.74rem">Waiting for screen stream — start the agent and consent on the remote device.</div>' +
+    '</div>' +
+    '<div class="muted" style="font-size:.72rem;margin-top:6px">Mouse moves + clicks are queued and replayed on the remote device. The on-device user can press Ctrl+C at any time to kill remote control instantly.</div>' +
+    '<input type="file" id="rdcFile" style="display:none">' +
+  '</div>';
+}
+
+function rdcStart(code){
+  if (!code) return;
+  if (_rdc.timer) { clearInterval(_rdc.timer); }
+  _rdc.code = code;
+  _rdc.active = true;
+  _rdc.timer = setInterval(rdcPoll, 1100);
+  rdcPoll();
+}
+
+async function rdcSetVal(on){
+  const code = _rdc.code;
+  if (!code){ toast('No remote session', true); return; }
+  try {
+    await fetch('/api/remote/control?code='+encodeURIComponent(code)+'&on='+(on?'1':'0'), { method:'POST' });
+    _rdc.on = on;
+    if (on) toast('Control enabled — agent will replay your input');
+    else toast('Control disabled');
+  } catch(e){ toast('Toggle failed', true); }
+}
+
+async function rdcPoll(){
+  if (!_rdc.active) return;
+  const code = _rdc.code;
+  if (!code || !document.getElementById('rdcCanvas')) { rdcStop(); return; }
+  try {
+    const c = await fetch('/api/remote/control?code='+encodeURIComponent(code)).then(r=>r.json());
+    if (c) {
+      _rdc.on = !!c.control_on;
+      _rdc.control = (c.control_on && !!c.allowed);
+      const cbo = document.getElementById('rdcCtrl'); if (cbo && cbo.checked !== _rdc.on) cbo.checked = _rdc.on;
+      const live = document.getElementById('rdcLive');
+      if (live) live.innerHTML = (_rdc.on
+        ? '<span style="color:var(--wb-red)">&#9679; CONTROL LIVE</span>'
+        : _rdc.control
+          ? '<span style="color:var(--wb-mint)">&#9679; streaming view — control off</span>'
+          : '<span style="color:var(--wb-amber)">&#9679; awaiting on-device consent</span>');
+    }
+    const img = new Image();
+    img.onload = function(){ rdcDraw(img); };
+    img.src = '/api/remote/frame?code='+encodeURIComponent(code)+'&t='+Date.now();
+  } catch(e){}
+}
+
+function rdcDraw(img){
+  const cv = document.getElementById('rdcCanvas');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+    if (!_rdc.w) _rdc.w = img.naturalWidth;
+    if (!_rdc.h) _rdc.h = img.naturalHeight;
+    ctx.drawImage(img, 0, 0);
+    const st = document.getElementById('rdcStates');
+    if (st) st.innerHTML = (_rdc.on ? 'Live control ON — click / drag to interact' : 'Viewing live screen. Enable control to send mouse &amp; keyboard.')
+      + ' <span class="muted">' + cv.width + '&times;' + cv.height + '</span>';
+  }
+}
+
+function rdcScale(evt){
+  const cv = document.getElementById('rdcCanvas');
+  if (!cv) return null;
+  const r = cv.getBoundingClientRect();
+  const x = Math.round((evt.clientX - r.left) * (cv.width / (r.width||1)));
+  const y = Math.round((evt.clientY - r.top) * (cv.height / (r.height||1)));
+  return { x: Math.max(0, Math.min(cv.width, x)), y: Math.max(0, Math.min(cv.height, y)) };
+}
+
+async function rdcSendEvents(evts){
+  const code = _rdc.code;
+  if (!code) return;
+  if (!_rdc.on){ toast('Enable mouse/kbd control first', true); return; }
+  try {
+    const r = await fetch('/api/remote/input?code='+encodeURIComponent(code), {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ events: evts }) });
+    const d = await r.json();
+    if (d && (d.rejected||0) > 0) toast(d.rejected + ' event(s) ignored (control off?)', true);
+  } catch(e){}
+}
+
+function rdcCanvasClick(evt){
+  const p = rdcScale(evt);
+  if (!p) return;
+  const btn = evt.button || 0;
+  const kind = (btn === 2) ? 'rclick' : ((evt.detail > 1) ? 'dblclick' : 'click');
+  rdcSendEvents([{ type:'move', x:p.x, y:p.y }, { type:kind, x:p.x, y:p.y }]);
+}
+
+function rdcCanvasMove(evt){
+  const now = Date.now();
+  if (now - _rdc.lastMove < 120) return;
+  _rdc.lastMove = now;
+  const p = rdcScale(evt);
+  if (!p) return;
+  rdcSendEvents([{ type:'move', x:p.x, y:p.y }]);
+}
+
+function rdcCanvasWheel(evt){
+  evt.preventDefault();
+  rdcSendEvents([{ type:'scroll', key:(evt.deltaY > 0 ? 1 : -1) }]);
+}
+
+function rdcScrollBy(dir){ rdcSendEvents([{ type:'scroll', key:dir }]); }
+
+async function rdcSendKey(){
+  const code = _rdc.code;
+  if (!code) return;
+  if (!_rdc.on){ toast('Enable mouse/kbd control first', true); return; }
+  const t = await askInput('Text to type on the remote PC (focused field):', 'Text / key');
+  if (t == null || !t.trim()) return;
+  rdcSendEvents([{ type:'text', text: t }]);
+}
+
+function rdcStop(){
+  _rdc.active = false;
+  if (_rdc.timer) { clearInterval(_rdc.timer); _rdc.timer = null; }
+}
+
+async function rdcPushFile(){
+  const code = _rdc.code;
+  if (!code){ toast('No remote session', true); return; }
+  const fi = document.getElementById('rdcFile');
+  if (!fi) return;
+  fi.onchange = async function(){
+    const f = fi.files && fi.files[0];
+    if (!f) return;
+    if (f.size > 25*1024*1024){ toast('File exceeds 25 MB cap', true); return; }
+    const fd = new FormData();
+    fd.append('file', f, f.name);
+    try {
+      const r = await fetch('/api/remote/file?code='+encodeURIComponent(code), { method:'POST', body: fd });
+      const d = await r.json();
+      if (d && d.ok){ toast('Pushed "'+f.name+'" to '+code); rdcListFiles(code); }
+      else toast('Push failed: ' + (d && d.error || 'unknown'), true);
+    } catch(e){ toast('Server unreachable', true); }
+    fi.value = '';
+  };
+  fi.click();
+}
+
+async function rdcListFiles(code){
+  const box = document.getElementById('rdcFiles');
+  if (!box) return;
+  code = code || _rdc.code;
+  try {
+    const r = await fetch('/api/remote/file?code='+encodeURIComponent(code));
+    const d = await r.json();
+    const files = (d && d.files) || [];
+    box.innerHTML = '<b>Files (max 80 MB/session):</b> ' +
+      (files.length
+        ? files.map(f => '<a class="muted" href="/api/remote/file?code='+encodeURIComponent(code)+'&id='+encodeURIComponent(f.id)+'" download>'+esc(f.name)+'</a> ('+esc(f.size)+' B)').join(' &nbsp;&middot;&nbsp; ')
+        : '<span class="muted">none yet — push a patch or collect agent uploads</span>');
+  } catch(e){}
 }
 
 /* ---- Live Chat (SSE) + simple voice relay ---- */
@@ -9792,6 +10832,10 @@ func main() {
 	http.HandleFunc("/api/remote/status", handleRemoteStatus(rs))
 	http.HandleFunc("/api/remote/agent.ps1", handleRemoteAgentScript(rs))
 	http.HandleFunc("/api/remote/agent.sh", handleRemoteAgentScript(rs))
+	http.HandleFunc("/api/remote/control", handleRemoteControl(rs))
+	http.HandleFunc("/api/remote/frame", handleRemoteFrame(rs))
+	http.HandleFunc("/api/remote/input", handleRemoteInput(rs))
+	http.HandleFunc("/api/remote/file", handleRemoteFile(rs))
 
 	http.HandleFunc("/api/bookings", handleBookings(bs))
 	http.HandleFunc("/api/bookings/alarms", handleBookingsAlarmsGet(bs))

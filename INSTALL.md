@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v26.1)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v27.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
 
@@ -226,6 +226,46 @@ The agent polls every 3 s. On Windows it runs each command via `powershell -Comm
 | GET | `/api/chat/stream` | Server‑Sent‑Events stream (`text/event-stream`) of new messages with 20 s keep‑alive. |
 | POST | `/api/voice/signal` | Store a WebRTC SDP offer/answer: `{"session", "sdp", "kind"}`. |
 | GET | `/api/voice/poll?session=` | Fetch the peer's stored SDP for a session. |
+
+## 5b. v27.0 Remote Desktop Control (screen streaming, input replay, file transfer)
+
+v27.0 extends the Remote Diagnostics agent with a live screen view, consent-gated mouse/keyboard control, and two-way file transfer. The agent uploads a JPEG frame periodically; the operator console streams it to a canvas and can, after the on-device user consents, queue mouse/keyboard/scroll/text input that the agent replays. Files move in both directions (≤25 MB each, 80 MB/session budget in memory). All of it stays behind the one-time on-device **[Y/N]** prompt and an instant **Ctrl+C kill-switch**.
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| POST | `/api/remote/frame?code=&width=&height=` | Agent uploads the latest screen frame (raw JPEG body). |
+| GET | `/api/remote/frame?code=` | Operator fetches the newest frame → `image/jpeg`, `Cache-Control: no-store`, `X-Frame-Rev`/`X-Frame-Width`/`X-Frame-Height`. |
+| GET | `/api/remote/control?code=` | Query `{"allowed":bool,"control_on":bool,...}` for a session. |
+| POST | `/api/remote/control?code=&allowed=&on=` | Agent reports on-device consent (`allowed=1`); operator/agent toggle live control (`on=1`). |
+| POST | `/api/remote/input?code=` | Operator queues events `{"events":[{"type":"move"\|"click"\|"dblclick"\|"rclick"\|"scroll"\|"key"\|"text","x","y","key","text"}]}`; queued only when control is on. |
+| GET | `/api/remote/input?code=` | Agent drains queued input events FIFO. |
+| POST | `/api/remote/file?code=&from=agent&name=` | Upload a file to the session (multipart, or raw body for agent uploads). |
+| GET | `/api/remote/file?code=` | List file metadata (payloads omitted). |
+| GET | `/api/remote/file?code=&id=` | Download a stored file by id. |
+
+The agent prompts once at start: **Allow operator to view screen and control mouse/keyboard? [Y/N]** — independent of command-run consent. Answering no disables streaming/control; pressing **Ctrl+C** at any time instantly kills remote control. The Playbook Runner's **Push to Remote PC** button posts the selected step to `POST /api/remote/task` for the paired session.
+
+Example streaming/control flow:
+```bash
+code=$(curl -s -X POST http://<SERVER_IP>:8080/api/remote/session -d '{}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["code"])')
+
+# Agent uploads a 1280x720 JPEG frame
+curl -s -X POST "http://<SERVER_IP>:8080/api/remote/frame?code=$code&width=1280&height=720" --data-binary @frame.jpg
+
+# On-device user consents, then operator enables control
+curl -s -X POST "http://<SERVER_IP>:8080/api/remote/control?code=$code&allowed=1"
+curl -s -X POST "http://<SERVER_IP>:8080/api/remote/control?code=$code&on=1"
+
+# Operator queues a click at (640,360); agent drains and replays it
+curl -s -X POST "http://<SERVER_IP>:8080/api/remote/input?code=$code" \
+  -H 'Content-Type: application/json' \
+  -d '{"events":[{"type":"move","x":640,"y":360},{"type":"click","x":640,"y":360}]}'
+curl -s "http://<SERVER_IP>:8080/api/remote/input?code=$code"
+
+# Operator pushes a patch (multipart); agent may upload a screenshot
+curl -s -X POST "http://<SERVER_IP>:8080/api/remote/file?code=$code" -F "file=@fix.ps1"
+curl -s -X POST "http://<SERVER_IP>:8080/api/remote/file?code=$code&from=agent&name=screen.png" --data-binary @screen.png
+```
 
 Example remote-diagnostics flow:
 ```bash
