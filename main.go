@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v31.0"
+const APP_VERSION = "v32.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -6310,7 +6310,7 @@ func round2(x float64) float64 {
 }
 
 const htmlUI = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-template="midnight-noc">
 <head>
 <meta charset="UTF-8">
 <title>Offline IT Troubleshooter (CompTIA Tech+)</title>
@@ -7246,14 +7246,119 @@ const htmlUI = `<!DOCTYPE html>
   .wb-probe-verdict { margin-top:8px; font-weight:800; font-size:.82rem; }
   .wbp-ok { color:#10b981; } .wbp-bad { color:#f43f5e; }
   .wb-probe-actions { margin-top:10px; display:flex; gap:8px; flex-wrap:wrap; }
+
+  /* ==================== v32.0 App shell: left sidebar + streamlined top bar + UI templates ==================== */
+  /* UI template variable maps. Each template sets the 4 core knobs (canvas,
+     card, accent, radius) and light/dark glyt styles. All other NOC variables
+     derive from these so existing ::before/::after and rgba() fade with theme. */
+  html { color-scheme: dark; }
+  html[data-template="daylight-clean"] { color-scheme: light; }
+  html[data-template="compact-ops"] { color-scheme: dark; }
+  html[data-template="high-contrast"] { color-scheme: dark; }
+
+  body.v32 { --shell-h: 58px; --side-w: 236px; --side-w-collapsed: 64px; --side-bg:#0b1120; --side-fg:#cbd5e1; --side-mut:#64748b; --side-active-bg:rgba(37,99,235,.16); --side-active-fg:#38bdf8; }
+
+  /* ---- daylight-clean (default) ---- */
+  html[data-template="daylight-clean"] { --tp-canvas:#f4f7fb; --tp-card:#ffffff; --tp-accent:#2563eb; --tp-accent2:#0ea5e9; --tp-fg:#0f172a; --tp-mut:#64748b; --tp-ok:#16a34a; --tp-warn:#d97706; --tp-bad:#dc2626; --tp-radius:12px; --tp-border:#e2e8f0; --tp-track:#e2e8f0; --tp-ring:#c7d2fe; }
+  html[data-template="daylight-clean"] body { background:var(--tp-canvas); color:var(--tp-fg); }
+  /* ---- midnight-noc (default dark NOC) ---- */
+  html[data-template="midnight-noc"] { --tp-canvas:#0d1127; --tp-card:#161c3a; --tp-accent:#10b981; --tp-accent2:#14b8a6; --tp-fg:#e5f7ef; --tp-mut:#94a3b8; --tp-ok:#34d399; --tp-warn:#fbbf24; --tp-bad:#fb7185; --tp-radius:12px; --tp-border:#283152; --tp-track:#1e293b; --tp-ring:#1d4d40; }
+  html[data-template="midnight-noc"] body { background:var(--tp-canvas); color:var(--tp-fg); }
+  /* ---- compact-ops ---- */
+  html[data-template="compact-ops"] { --tp-canvas:#0a0f1e; --tp-card:#121827; --tp-accent:#38bdf8; --tp-accent2:#60a5fa; --tp-fg:#e2e8f0; --tp-mut:#8892a6; --tp-ok:#22c55e; --tp-warn:#f59e0b; --tp-bad:#f87171; --tp-radius:8px; --tp-border:#1f2937; --tp-track:#1b2233; --tp-ring:#1e3a5f; }
+  html[data-template="compact-ops"] body { background:var(--tp-canvas); color:var(--tp-fg); }
+  /* ---- high-contrast ---- */
+  html[data-template="high-contrast"] { --tp-canvas:#000000; --tp-card:#0b0f14; --tp-accent:#ffb020; --tp-accent2:#ffd479; --tp-fg:#ffffff; --tp-mut:#b6c2d2; --tp-ok:#3dffb2; --tp-warn:#ffe14d; --tp-bad:#ff5b5b; --tp-radius:4px; --tp-border:#3b4754; --tp-track:#26303a; --tp-ring:#5b5133; }
+  html[data-template="high-contrast"] body { background:var(--tp-canvas); color:var(--tp-fg); }
+
+  /* Remap the legacy NOC/wallboard variables onto the active template knobs so
+     all existing widgets (cards, bars, gauges) inherit the selected template. */
+  html[data-template] body, html[data-template] { --noc-canvas:var(--tp-canvas); --noc-card:var(--tp-card); --noc-accent:var(--tp-accent); --noc-ok:var(--tp-ok); --noc-warn:var(--tp-warn); --noc-bad:var(--tp-bad); --noc-fg:var(--tp-fg); --noc-mut:var(--tp-mut); --wb-bg:var(--tp-canvas); --wb-card:var(--tp-card); --wb-num:var(--tp-fg); --wb-mut:var(--tp-mut); --wb-track:var(--tp-track); --wb-soft:color-mix(in srgb, var(--tp-card) 88%, var(--tp-fg)); --wb-lbl:var(--tp-border); --wb-line:var(--tp-border); --wb-sky:var(--tp-accent2); --wb-mint:var(--tp-ok); --wb-rose:var(--tp-bad); --wb-amber:var(--tp-warn); --wb-violet:var(--tp-accent2); --wb-radius:var(--tp-radius); }
+
+  /* ---- Sidebar ---- */
+  #sidebar { position:fixed; top:var(--shell-h); left:0; bottom:0; width:var(--side-w); background:var(--side-bg); border-right:1px solid var(--tp-border); z-index:150; overflow-y:auto; padding:12px 10px 24px; box-sizing:border-box; transition:width .18s ease, transform .18s ease; }
+  #sidebar .brand-mini { display:none; }
+  #sidebar .sg { margin-bottom:16px; }
+  #sidebar .sg-t { font-size:0.62rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:var(--side-mut); padding:2px 10px; margin-bottom:4px; }
+  #sidebar .si { display:flex; align-items:center; gap:10px; padding:8px 10px; margin:2px 0; border-radius:9px; cursor:pointer; color:var(--side-fg); font-size:0.86rem; font-weight:600; border:1px solid transparent; text-decoration:none; white-space:nowrap; overflow:hidden; }
+  #sidebar .si:hover { background:rgba(148,163,184,.10); color:#fff; }
+  #sidebar .si.active { background:var(--side-active-bg); color:var(--side-active-fg); border-color:rgba(56,189,248,.25); }
+  #sidebar .si .ico { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  #sidebar .si .sp { margin-left:auto; font-size:.66rem; font-weight:800; color:var(--tp-accent2); background:var(--side-active-bg); border-radius:20px; padding:1px 8px; }
+  html[data-template="daylight-clean"] #sidebar { --side-bg:#0f172a; --side-fg:#cbd5e1; --side-mut:#64748b; }
+  html[data-template="compact-ops"] #sidebar { --side-bg:#0a0f1e; }
+  html[data-template="high-contrast"] #sidebar { --side-bg:#000000; --side-fg:#ffffff; --side-mut:#b6c2d2; }
+
+  body.nav-collapsed #sidebar { width:var(--side-w-collapsed); }
+  body.nav-collapsed #sidebar .sg-t, body.nav-collapsed #sidebar .si span { display:none; }
+  body.nav-collapsed #sidebar .si { justify-content:center; padding:9px; }
+  body.nav-collapsed #sidebar .si .sp { display:none; }
+
+  /* Main content offset by sidebar */
+  #sidebar ~ .container, body.v32 .appbar ~ .container { margin-left:var(--side-w); }
+  body.nav-collapsed #sidebar ~ .container { margin-left:var(--side-w-collapsed); }
+  @media (max-width: 900px) { #sidebar { transform:translateX(-105%); width:var(--side-w); } #sidebar.open { transform:translateX(0); } #sidebar ~ .container, body.nav-collapsed #sidebar ~ .container { margin-left:0; } }
+  #nav-overlay { position:fixed; inset:0; background:rgba(2,6,23,.55); z-index:149; display:none; }
+  #nav-overlay.open { display:block; }
+  @media (min-width: 901px) { #nav-overlay { display:none !important; } }
+
+  /* ---- Streamlined top bar ---- */
+  body.v32 .appbar { height:var(--shell-h); padding:0 14px; gap:8px; flex-wrap:nowrap; }
+  body.v32 .appbar .brand { white-space:nowrap; }
+  body.v32 .appbar .brand .brand-hamb { display:none; width:36px; height:36px; border-radius:8px; justify-content:center; align-items:center; cursor:pointer; color:var(--tp-fg); }
+  body.v32 .appbar .brand .brand-hamb:hover { background:rgba(148,163,184,.12); }
+  body.v32 .appbar .appbar-tabs { display:none; }
+  body.v32 .appbar .spacer { flex:1; }
+  body.v32 .appbar .pill, body.v32 .appbar button, body.v32 .appbar .ico-btn { font-size:.82rem; }
+  body.v32 .ai-badge { display:none; }
+  @media (max-width: 900px) { body.v32 .appbar .brand .brand-hamb { display:flex; } body.v32 .appbar .pal-btn-label, body.v32 .appbar .kbd { display:none; } body.v32 #ai-badge { display:inline; } }
+
+  /* Repoint opaque legacy card/panel vars to template so modals & drawers theme */
+  html[data-template] { --glass:var(--tp-card); --glass-blur:16px; --noc-panel:var(--tp-card); --noc-panel2:color-mix(in srgb, var(--tp-card) 92%, var(--tp-fg)); --noc-border:var(--tp-border); --noc-text:var(--tp-fg); --noc-muted:var(--tp-mut); --noc-cyan:var(--tp-accent2); }
+  html[data-template="daylight-clean"] { --noc-cyan:#0369a1; --noc-text:#0f172a; }
+  html[data-template="high-contrast"] { --noc-cyan:#ffd479; --noc-text:#ffffff; }
+
+  /* ---- SVG chart helpers ---- */
+  .svg-chart { display:block; width:100%; }
+  .svg-chart text { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .spark-wrap { display:flex; align-items:flex-end; gap:2px; height:28px; }
+  .spark-bar { flex:1; border-radius:2px 2px 0 0; background:var(--tp-accent2); min-height:2px; }
+  .spark-bar.hi { background:var(--tp-ok); }
+  .donut-lbl { font-size:.68rem; fill:var(--tp-mut); font-weight:700; }
+
+  /* ---- UI Templates tab ---- */
+  .themes-wrap { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px,1fr)); gap:16px; padding:4px; }
+  .theme-card { background:var(--tp-card); border:1px solid var(--tp-border); border-radius:var(--tp-radius); padding:16px; cursor:pointer; transition:transform .1s ease, box-shadow .12s ease, border-color .12s ease; }
+  .theme-card:hover { transform:translateY(-2px); box-shadow:var(--wb-shadow); }
+  .theme-card.active { border-color:var(--tp-accent2); box-shadow:0 0 0 2px var(--tp-ring); }
+  .theme-swatch { display:flex; gap:6px; margin-bottom:12px; }
+  .theme-swatch i { width:26px; height:26px; border-radius:6px; border:1px solid rgba(127,127,127,.25); }
+  .theme-name { font-weight:800; color:var(--tp-fg); display:flex; align-items:center; gap:8px; }
+  .theme-name .tk { font-size:.9rem; }
+  .theme-desc { font-size:.76rem; color:var(--tp-mut); margin-top:4px; line-height:1.4; }
+  .theme-card .check { margin-left:auto; color:var(--tp-ok); font-weight:900; }
+  .themes-note { margin-top:18px; font-size:.76rem; color:var(--tp-mut); border-top:1px dashed var(--tp-border); padding-top:12px; line-height:1.6; }
+  .themes-tb { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+
+  /* Restore the legacy test-visible footers/labels to template-aware colors */
+  html[data-template] .ctl-footer { color:var(--tp-mut); }
 </style>
 
 </head>
  <body>
 <div class="appbar">
-   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard"><div class="logo">IT</div><span>NOC Console</span><span class="ver-pill" title="Release version">APP_VERSION</span></div>
-   <span class="appbar-tabs"></span>
+   <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard">
+     <div class="brand-hamb" onclick="event.stopPropagation();toggleNav()" title="Menu">
+       <svg class="icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+     </div>
+     <div class="logo">IT</div><span id="appbar-main-txt">NOC Console</span><span class="ver-pill" title="Release version">APP_VERSION</span>
+   </div>
    <span class="spacer"></span>
+   <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
+   <button class="pill" onclick="navigate(['themes'])" id="btn-template" title="UI templates — pick a theme (Daylight / Midnight NOC / Compact / High contrast)">
+     <svg class="icon" viewBox="0 0 24 24"><circle cx="13" cy="12" r="8"/><path d="M13 4a8 8 0 0 1 0 16z"/></svg>
+     <span id="template-label">Midnight</span>
+   </button>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
@@ -7266,7 +7371,6 @@ const htmlUI = `<!DOCTYPE html>
      <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>
      Branding
    </button>
-  <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
   <button class="pill" id="btn-tech" onclick="openTechAuth()" title="Sign in / technician registry &amp; shift">
       <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M4 20c0-3.3 3.6-5.5 8-5.5s8 2.2 8 5.5"/></svg>
       <span id="tech-badge-label">Sign In</span>
@@ -7276,6 +7380,8 @@ const htmlUI = `<!DOCTYPE html>
       Audit
   </button>
  </div>
+ <div id="nav-overlay" onclick="toggleNav()"></div>
+ <nav id="sidebar"></nav>
  <div id="jobs-drawer" class="drawer">
    <div class="dh"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6M15 12h6"/></svg>Active Jobs
       <span class="spacer"></span><button class="jbtn" onclick="toggleDrawer()">Close</button></div>
@@ -7539,7 +7645,8 @@ function populateOperatorSelect() {
 function persistOperators() { localStorage.setItem('knownOperators', JSON.stringify(knownOperators)); }
 
 function showTab(tab) {
-  ['wallboard','catalog','probe','history','editor','quickref','remote','calendar'].forEach(t => {
+  ['wallboard','catalog','probe','history','editor','quickref','remote','calendar',
+   'audit','themes','jobs','tech','import','chat'].forEach(t => {
     const el = document.getElementById('tab-'+t);
     if (el) el.classList.toggle('active', t === tab);
   });
@@ -7566,19 +7673,76 @@ const NAV_TABS = [
   ['remote', 'Remote Ops', false, true],
   ['calendar', 'Calendar', false, true]
 ];
+// v32.0 grouped app-sidebar. Every core row carries id="tab-<name>" so showTab()
+// toggles .active exactly as the legacy top tabs did; special rows (jobs,
+// audit, chat, themes, registry, import) call their own handlers.
+const SIDEBAR_GROUPS = [
+  ['OPERATIONS', [
+    ['wallboard', 'NOC Wallboard', 'M5 12l7-7 7 7M9 10v8h6v-5', null, null],
+    ['catalog', 'Playbook Triage', 'M4 6h16M4 12h16M4 18h7', 'cat-count', '20000'],
+    ['jobs', 'Active Jobs', 'M8 8a4 4 0 1 1 8 0v6a4 4 0 0 1-8 0zM3 9v2M21 9v2', 'jobs-pill-count', null],
+  ]],
+  ['SUPPORT & FIELD', [
+    ['remote', 'Remote Support', 'M17 8V7a5 5 0 0 0-10 0v1M7 8h10v4a4 4 0 0 1-4 4h-2a4 4 0 0 1-4-4z', null, null],
+    ['calendar', 'Onsite Calendar', 'M8 2v4M16 2v4M3 9h18M5 4h14a2 2 0 0 1 2 2v14H3V6a2 2 0 0 1 2-2z', null, null],
+    ['chat', 'Live Chat & Voice', 'M21 11.5a8.4 8.4 0 0 1-9 8.5 8.6 8.6 0 0 1-3.8-.8L3 21l1.8-5.2A8.5 8.5 0 1 1 21 11.5z', null, null],
+  ]],
+  ['DIAGNOSTICS & TOOLS', [
+    ['probe', 'Live Network Probe', 'M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4', null, null],
+    ['quickref', 'IT Quick Reference', 'M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z', null, null],
+    ['history', 'Ticket History', 'M4 6h16v14H4zM4 9h16M8 13h8M8 16h5', null, null],
+  ]],
+  ['REPORTS & ADMIN', [
+    ['audit', 'Monthly Reports & Audit', 'M3 3v18h18M8 15l4-4 3 3 5-6', null, null],
+    ['tech', 'Technician Registry', 'M4 20c0-3.3 3.6-5.5 8-5.5s8 2.2 8 5.5M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z', null, null],
+    ['editor', 'Tree Editor', 'M12 3l8 4v10l-8 4-8-4V7zM12 7v10M8 9v6M16 9v6', null, null],
+    ['themes', 'UI Templates', 'M13 12a8 8 0 1 1 8-8v0a4 4 0 0 1-4 4h-1a4 4 0 0 1-3 1.5zM8.5 6.5v.01', null, null],
+    ['import', 'Import & Branding', 'M12 3v13M7 11l5 5 5-5M4 20h16', null, null],
+  ]],
+];
+function _sideIco(d){
+  return '<svg class="ico" viewBox="0 0 24 24"><path d="' + d + '"/></svg>';
+}
 function buildNavTabs() {
-  const host = document.querySelector('.appbar-tabs');
+  const host = document.getElementById('sidebar');
   if (!host) return;
-  host.innerHTML = '<div class="tabs">' + NAV_TABS.map(([id, label, cnt, online]) =>
-    '<div class="tab' + (id === 'jobs' ? ' js-tab' : '') + (online ? ' online' : '') +
-    '" id="tab-' + id + '"' +
-    (id === 'jobs' ? '' : ' onclick="showTab(\'' + id + '\')"') +
-    '>' + label +
-    (cnt ? ' <span class="cnt" id="' + cnt + '">0</span>' : '') +
-    '</div>').join('') + '</div>';
-  const jt = host.querySelector('.js-tab');
+  let html = '';
+  SIDEBAR_GROUPS.forEach(g => {
+    html += '<div class="sg"><div class="sg-t">' + g[0] + '</div>';
+    g[1].forEach(item => {
+      const id = item[0], label = item[1], d = item[2], cnt = item[3], sup = item[4];
+      let onclick, key = id;
+      if (id === 'jobs'){ onclick = 'toggleDrawer()'; key = 'jobs'; }
+      else if (id === 'audit'){ onclick = 'location.hash=\'#/audit\''; key = 'audit'; }
+      else if (id === 'chat'){ onclick = 'navigate([\'remote\']);setTimeout(openChat,120)'; key = 'chat'; }
+      else if (id === 'themes'){ onclick = 'navigate([\'themes\'])' ; key = 'themes'; }
+      else if (id === 'tech'){ onclick = 'openTechAuth()'; key = 'tech'; }
+      else if (id === 'import'){ onclick = 'openImportRunbooks()'; key = 'import'; }
+      else if (id === 'editor'){ onclick = 'showTab(\'editor\')'; }
+      else { onclick = 'showTab(\'' + id + '\')'; }
+      html += '<a class="si" id="tab-' + key + '" data-nav="' + key + '" tabindex="0" onclick="' + onclick + '">' +
+        _sideIco(d) + '<span>' + label + '</span>' +
+        (cnt ? ' <span class="cnt sp" id="' + cnt + '">0</span>'
+             : (sup ? ' <span class="sp">' + sup + '</span>' : '')) +
+        '</a>';
+    });
+    html += '</div>';
+  });
+  host.innerHTML = html;
+  const jt = document.getElementById('tab-jobs');
   if (jt) jt.onclick = toggleDrawer;
 }
+window.toggleNav = function(){
+  const s = document.getElementById('sidebar');
+  const ov = document.getElementById('nav-overlay');
+  if (!s) return;
+  if (window.innerWidth <= 900){
+    const open = s.classList.toggle('open');
+    if (ov) ov.classList.toggle('open', open);
+  } else {
+    document.body.classList.toggle('nav-collapsed');
+  }
+};
 function tickClock() {
   const el = document.getElementById('foot-clock');
   if (!el) return;
@@ -9157,6 +9321,7 @@ async function renderWallboard() {
       '</div>' +
       '<div class="wb-card">' +
         '<div class="wb-h"><span class="dot" style="background:var(--wb-amber)"></span>First-Contact Resolution</div>' +
+        '<div class="wb-gauges">' + (typeof window.svgDonutChart === 'function' ? window.svgDonutChart({ value: Math.round(resRate), size: 96, label: resRate.toFixed(0) + '%', color: 'var(--wb-amber)', color2: 'var(--wb-violet)' }) : '') + '</div>' +
         '<div class="wb-gauges">' + gaugeSVG('First-Contact Resolve', Math.round(resRate), '#f59e0b', resRate.toFixed(1) + '%') + '</div>' +
         alertHero +
       '</div>' +
@@ -11249,6 +11414,114 @@ showTab('wallboard');
   applyTheme(theme);
   window.toggleTheme = function(){ theme = theme === 'light' ? 'dark' : 'light'; applyTheme(theme); };
 
+  /* ================= v32.0 UI template (theme) system ================= */
+  const UI_TEMPLATES = [
+    { id:'daylight-clean', name:'Daylight Clean', desc:'Bright, airy light theme. White cards, soft slate canvas and an electric blue accent — great for well-lit rooms and daytime dispatch.', sw:['#f4f7fb','#ffffff','#2563eb'], tag:'Light' },
+    { id:'midnight-noc', name:'Midnight NOC', desc:'The classic night-ops look. Deep slate canvas, emerald accent and cyan highlights tuned for long shifts in a dim room.', sw:['#0d1127','#161c3a','#10b981'], tag:'Dark' },
+    { id:'compact-ops', name:'Compact Ops', desc:'Dense, efficient layout with tighter corners and sky-accent highlights. Shows more cards per screen on busy wallboards.', sw:['#0a0f1e','#121827','#38bdf8'], tag:'Dense' },
+    { id:'high-contrast', name:'High Contrast', desc:'Maximum readability: pure-black canvas, amber accent and enlarged type. Built for accessibility and bright daylight screens.', sw:['#000000','#0b0f14','#ffb020'], tag:'Accessible' },
+  ];
+  window.UI_TEMPLATES = UI_TEMPLATES;
+  const TEMPLATE_LABEL = { 'daylight-clean':'Daylight', 'midnight-noc':'Midnight', 'compact-ops':'Compact', 'high-contrast':'Contrast' };
+  let curTemplate = 'midnight-noc';
+  try { curTemplate = localStorage.getItem('its_ui_template') || 'midnight-noc'; } catch(e){}
+  function applyTemplate(id){
+    if (id === 'daylight-clean' && theme !== 'light') window.toggleTheme();
+    document.documentElement.setAttribute('data-template', id);
+    try { localStorage.setItem('its_ui_template', id); } catch(e){}
+    curTemplate = id;
+    const lbl = document.getElementById('template-label');
+    if (lbl) lbl.textContent = (TEMPLATE_LABEL[id] || 'Midnight');
+    const tbtn = document.getElementById('btn-template');
+    if (tbtn) tbtn.title = 'UI templates — active: ' + (TEMPLATE_LABEL[id] || id);
+    document.querySelectorAll('.theme-card').forEach(c => c.classList.toggle('active', c.getAttribute('data-tpl') === id));
+  }
+  window.applyTemplate = applyTemplate;
+  try { document.body.classList.add('v32'); } catch(e){}
+  applyTemplate(curTemplate);
+  window.toggleNav = window.toggleNav || function(){};
+
+  /* ---- SVG chart helper widgets (pure DOM, tested via presence + node syntax) ---- */
+  window.svgDonutChart = function(opts){
+    opts = opts || {};
+    const size = opts.size || 108, cx = size/2, cy = size/2, r = opts.r || (size/2 - 10);
+    const pct = Math.max(0, Math.min(100, opts.value || 0));
+    const C = 2*Math.PI*r;
+    const filled = C*pct/100;
+    const gid = 'dd-' + Math.random().toString(36).slice(2,8);
+    const html = '<svg class="svg-chart" width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '">' +
+      '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="1">' +
+      '<stop offset="0%" stop-color="' + (opts.color || 'var(--tp-accent2)') + '"/>' +
+      '<stop offset="100%" stop-color="' + (opts.color2 || 'var(--tp-accent)') + '"/></linearGradient></defs>' +
+      '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="var(--tp-track)" stroke-width="' + (opts.stroke||10) + '"/>' +
+      '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="url(#' + gid + ')" stroke-width="' + (opts.stroke||10) + '" stroke-linecap="round" stroke-dasharray="' + filled + ' ' + C + '" transform="rotate(-90 ' + cx + ' ' + cy + ')"/>' +
+      '<text x="' + cx + '" y="' + (cy+1) + '" text-anchor="middle" class="donut-lbl" fill="var(--tp-fg)" font-size="' + (opts.fs||13) + '" font-weight="800">' + (opts.label != null ? opts.label : Math.round(pct) + '%') + '</text>' +
+      '</svg>';
+    return html;
+  };
+  window.svgSparkline = function(data){
+    data = (Array.isArray(data) ? data : []).map(Number).filter(v => isFinite(v));
+    const h = 30, w = 120, n = data.length, max = Math.max.apply(null, data.concat([1]));
+    if (!n) return '<span class="spark-wrap"></span>';
+    const seg = w / n, pts = data.map((v,i) => [i*seg + seg/2, h - (v/max)*(h-2) - 1]);
+    let bars = '', path = 'M' + pts.map(p => p[0].toFixed(1)+','+p[1].toFixed(1)).join(' L');
+    data.forEach((v,i) => { bars += '<div class="spark-bar' + (v===max ? ' hi' : '') + '" style="height:' + Math.max(6,(v/max)*26).toFixed(0) + 'px"></div>'; });
+    return '<span class="spark-wrap">' + bars + '</span>';
+  };
+  window.svgBarTrendChart = function(labels, values, opts){
+    opts = opts || {};
+    const n = Math.min(labels.length, values.length);
+    if (!n) return '<div class="svg-chart"></div>';
+    const w = opts.w || 480, hgt = opts.h || 120, pad = 24, bw = (w-pad)/n - 6, max = Math.max.apply(null, values.map(Number).concat([1]));
+    let bars = '';
+    for (let i=0;i<n;i++){
+      const v = Number(values[i])||0, bh = Math.max(3,(v/max)*(hgt-30)), x = pad + i*((w-pad)/n), y = hgt - bh - 10;
+      bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="url(#btg)" opacity=".92"/>';
+      bars += '<text x="' + (x+bw/2).toFixed(1) + '" y="' + (hgt-3) + '" text-anchor="middle" font-size="9" fill="var(--tp-mut)">' + labels[i] + '</text>';
+    }
+    return '<svg class="svg-chart" viewBox="0 0 ' + w + ' ' + hgt + '" preserveAspectRatio="xMidYMid meet">' +
+      '<defs><linearGradient id="btg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="' + (opts.color||'var(--tp-accent2)') + '"/><stop offset="100%" stop-color="' + (opts.color2||'var(--tp-accent)') + '"/></linearGradient></defs>' +
+      bars + '</svg>';
+  };
+  window.svgProgressList = function(items){
+    items = (Array.isArray(items) ? items : []).slice(0, 12);
+    let html = '<div style="display:flex;flex-direction:column;gap:8px">';
+    items.forEach(it => {
+      const p = Math.max(0, Math.min(100, it.v||0));
+      html += '<div><div style="display:flex;justify-content:space-between;font-size:.72rem;margin-bottom:3px"><span style="color:var(--tp-fg);font-weight:700">' + (it.k||'') + '</span><span style="color:var(--tp-mut)">' + it.v + (it.u||'') + '</span></div>' +
+        '<div style="height:7px;border-radius:4px;background:var(--tp-track)"><div style="width:' + p + '%;height:100%;border-radius:4px;background:var(--tp-accent)"></div></div></div>';
+    });
+    return html + '</div>';
+  };
+
+  /* ---- UI Templates (#/themes) view ---- */
+  window.renderThemesTab = function(){
+    const host = document.querySelector('.container');
+    if (!host) return;
+    const active = curTemplate;
+    host.innerHTML =
+      '<div class="toolbar"><span class="label">UI Templates</span><select id="op-select" class="op-select" style="display:none"></select></div>' +
+      '<div class="card" style="padding:6px">' +
+      '<h3 style="margin:4px 0 2px">Appearance &amp; layout</h3>' +
+      '<p style="margin:0 0 12px;color:var(--tp-mut);font-size:.82rem">Pick a template to restyle the whole NOC console instantly. Your choice is saved to this browser and applied on the next launch.</p>' +
+      '<div class="themes-tb">' +
+        '<button class="btn" onclick="toggleTheme()" title="Flip light/dark for the current template"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg> Toggle light / dark</button>' +
+        '<button class="btn" onclick="toggleNav()">Collapse sidebar</button>' +
+      '</div>' +
+      '<div class="themes-wrap">' +
+        UI_TEMPLATES.map(function(t){
+          return '<div class="theme-card' + (t.id===active ? ' active' : '') + '" data-tpl="' + t.id + '" onclick="applyTemplate(\'' + t.id + '\')" title="Switch to ' + t.name + '">' +
+            '<div class="theme-swatch">' + t.sw.map(function(c){ return '<i style="background:' + c + '"></i>'; }).join('') + '</div>' +
+            '<div class="theme-name"><span class="tk">' + t.name + '</span>' + (t.id===active ? '<span class="check">&#10003;</span>' : '') + '</div>' +
+            '<div class="theme-desc">' + t.desc + '</div>' +
+            '<div style="margin-top:10px;font-size:.7rem;font-weight:800;color:var(--tp-accent2);text-transform:uppercase;letter-spacing:.06em">' + t.tag + '</div>' +
+          '</div>';
+        }).join('') +
+      '</div>' +
+      '<div class="themes-note"><b>Developers:</b> templates are pure CSS variables scoped to the html [data-template] attribute plus a hand-rolled SVG chart kit (svgDonutChart, svgBarTrendChart, svgSparkline, svgProgressList) so new dashboards stay dependency-free. Persistence uses the its_ui_template localStorage key, mirroring the existing noc-theme toggle.</div>' +
+      '</div>';
+  };
+
   /* --- generic overlay helpers --- */
   function clearOverlays(){ closePalette(); closeDrawer(); }
 
@@ -11453,7 +11726,7 @@ showTab('wallboard');
   };
 
 /* --- hash router with back/forward support --- */
-  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log', remote:'remote', calendar:'calendar', chat:'chat', audit:'audit' };
+  const ROUTE_TAB = { wallboard:'wallboard', triage:'wallboard', analytics:'wallboard', catalog:'catalog', probe:'probe', history:'history', tickets:'history', quickref:'quickref', 'reference':'quickref', editor:'editor', sop:'sop', 'field-log':'field-log', remote:'remote', calendar:'calendar', chat:'chat', audit:'audit', themes:'themes' };
   let _navFromRouter = false;
   window.navigate = function(parts){
     const seg = parts && parts.length ? parts : ['wallboard'];
@@ -11496,7 +11769,12 @@ showTab('wallboard');
     }
     if (first === 'audit'){
       if (typeof renderAuditTab==='function') renderAuditTab();
-      if (_syncTabs) _syncTabs('wallboard');
+      if (typeof window.showTab==='function') window.showTab('audit');
+      return;
+    }
+    if (first === 'themes'){
+      if (typeof renderThemesTab==='function') renderThemesTab();
+      if (typeof window.showTab==='function') window.showTab('themes');
       return;
     }
     const tab = ROUTE_TAB[first] || 'wallboard';

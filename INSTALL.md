@@ -1,6 +1,11 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v31.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v32.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
+
+> **v32.0 release highlights**
+> * **Light-First UI redesign** — the header tab strip is replaced by a new **collapsible Left Navigation Sidebar** (hamburger mobile drawer included), organized into OPERATIONS / SUPPORT & FIELD / DIAGNOSTICS & TOOLS / REPORTS & ADMIN with live count badges.
+> * **Pure-SVG dashboard charts** — dependency-free widgets (`svgDonutChart`, `svgBarTrendChart`, `svgSparkline`, `svgProgressList`) drive resolution-independent charts on the wallboard, with no external fonts or libraries.
+> * **UI Templates studio (`#/themes`)** — four built-in templates apply instantly and persist per-browser: **Daylight Clean**, **Midnight NOC**, **Compact Ops**, and **High Contrast**, layered on the existing `noc-theme` toggle. Sidebar theme picks up on first load with no configuration needed.
 
 ---
 
