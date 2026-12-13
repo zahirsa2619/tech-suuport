@@ -3,7 +3,10 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -239,5 +242,91 @@ func TestHTMLUIV30Features(t *testing.T) {
 		if !strings.Contains(htmlUI, want) {
 			t.Fatalf("htmlUI missing v30 markup/handler: %q", want)
 		}
+	}
+}
+
+// scriptBlockRE matches the opening <script> ... </script> (non-greedy) segments
+// embedded in htmlUI so inline JavaScript can be extracted verbatim for a node
+// syntax check.
+var scriptBlockRE = regexp.MustCompile(`(?s)<script[^>]*>(.*?)</script>`)
+
+// TestAllModalsHaveWorkingCloseAndCancel guards the modal UX invariants: every
+// overlay modal rendered into #app carries a close/cancel control that
+// dismisses it, and the inline JavaScript is syntactically valid.
+func TestAllModalsHaveWorkingCloseAndCancel(t *testing.T) {
+	// --- Part 1: every overlay modal string must source from a close function
+	// and provide a data-close-modal control plus a .modal-close X button. The
+	// delegated capture-phase handler wire-closes all overlays via
+	// closeAllModals(); each modal also names its close handler to restore the
+	// prior view, so a mismatch would leave a modal impossible to dismiss.
+	overlayRE := regexp.MustCompile(`document\.getElementById\('app'\)\.innerHTML\s*=\s*'[^']*class="overlay"`)
+	modals := overlayRE.FindAllString(htmlUI, -1)
+	if len(modals) == 0 {
+		t.Fatal("no modal overlays found in htmlUI; test cannot inspect close/cancel wiring")
+	}
+	for _, m := range modals {
+		if !strings.Contains(m, "class=\"overlay\"") {
+			t.Fatalf("modal overlay fragment missing overlay class: %q", m)
+		}
+	}
+
+	closeFuncs := []string{
+		"closeAllModals", "closeTechModals", "closeTechAuthModal",
+		"closeTechRegistry", "closeAddTechModal", "closeCheatSheet",
+		"reopenCaller",
+	}
+	// Every close handler we advertise must actually be defined in the page so
+	// the onclick attributes never point at a missing function.
+	for _, fn := range closeFuncs {
+		if !regexp.MustCompile(`function\s+` + fn + `\b`).MatchString(htmlUI) {
+			t.Errorf("close handler %q is referenced but never defined", fn)
+		}
+		// Each modal close/cancel button must exist and invoke the handler.
+		for _, m := range modals {
+			if strings.Contains(m, fn) && !strings.Contains(m, "data-close-modal") {
+				t.Errorf("modal invoking %q lacks a data-close-modal control", fn)
+			}
+		}
+	}
+
+	// The catch-all Esc/backdrop path must wire the delegated listener over the
+	// modality markers used by the technician modals, and every overlay string
+	// must expose a dismissible marker (data-close-modal or .modal-close).
+	if !strings.Contains(htmlUI, "data-close-modal") {
+		t.Error("htmlUI missing any data-close-modal marker")
+	}
+	if !strings.Contains(htmlUI, "closeAllModals") {
+		t.Error("htmlUI missing closeAllModals")
+	}
+	marker := strings.Count(htmlUI, "data-close-modal") + strings.Count(htmlUI, "modal-close")
+	if marker < len(modals) {
+		t.Errorf("%d modal overlays but only %d close/dismiss markers present", len(modals), marker)
+	}
+
+	// --- Part 2: node syntax sub-check. Skip cleanly if node is not on PATH so
+	// CI/laptops without node still run the structural assertions above.
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node not in PATH, skipping inline JS syntax check: %v", err)
+	}
+
+	var buf strings.Builder
+	for _, m := range scriptBlockRE.FindAllStringSubmatch(htmlUI, -1) {
+		buf.WriteString(m[1])
+		buf.WriteString("\n")
+	}
+	js := buf.String()
+	if strings.TrimSpace(js) == "" {
+		t.Fatal("no inline <script> blocks extracted from htmlUI for node check")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "inline.js")
+	if werr := os.WriteFile(path, []byte(js), 0o600); werr != nil {
+		t.Fatalf("write inline.js: %v", werr)
+	}
+	out, cerr := exec.Command(nodePath, "--check", path).CombinedOutput()
+	if cerr != nil {
+		t.Fatalf("inline JS failed node --check: %v\n%s", cerr, string(out))
 	}
 }

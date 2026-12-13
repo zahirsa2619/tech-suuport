@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v30.0"
+const APP_VERSION = "v30.1"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -6552,7 +6552,12 @@ const htmlUI = `<!DOCTYPE html>
   .icon { width:18px; height:18px; stroke:currentColor; fill:none; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; flex:none; }
 
   /* --- Command Palette overlay --- */
-  .overlay { position:fixed; inset:0; background:rgba(3,6,14,.6); z-index:200; display:flex; align-items:flex-start; justify-content:center; padding-top:12vh; }
+  #palette-overlay { position:fixed; inset:0; background:rgba(3,6,14,.6); z-index:200; display:flex; align-items:flex-start; justify-content:center; padding-top:12vh; }
+  /* A closed modal must never remain a transparent click-trap: any hidden modal/overlay
+     is display:none and cannot receive pointer events. */
+  .overlay[hidden], .overlay.hidden, .modal[hidden], .modal.hidden,
+  .imodal[hidden], .imodal.hidden, .palette-overlay[hidden], .palette-overlay.hidden
+    { display:none !important; pointer-events:none !important; }
   .palette { width:min(620px,92vw); background:var(--noc-panel); border:1px solid var(--noc-border); border-radius:14px;
     box-shadow:0 24px 70px rgba(0,0,0,.5); overflow:hidden; }
   .palette input { width:100%; box-sizing:border-box; background:transparent; border:none; border-bottom:1px solid var(--noc-border);
@@ -7005,7 +7010,7 @@ function openBrandingModal() {
         '<div id="br-msg" class="muted"></div>' +
         '<div class="row">' +
         '<button class="btn-next" onclick="saveBranding()">&#128190; Save Branding</button> ' +
-        '<button class="btn-reset" onclick="renderHome(\'\')">Close</button>' +
+        '<button type="button" data-close-modal class="btn-reset" onclick="renderHome(\'\')">Close</button>' +
         '</div></div></div>';
     }).catch(() => toast('Failed to load branding.', true));
   };
@@ -7912,8 +7917,8 @@ function openCheatSheet() {
     item(k('Ctrl/⌘') + ' ' + k('k'), 'Open the command palette.') +
     '</div>' +
     '<div class="row">' +
-    '<button class="btn-next" onclick="closeCheatSheet()">Got it</button> ' +
-    '<button class="btn-reset" onclick="closeCheatSheet()">Close</button>' +
+    '<button type="button" data-close-modal class="btn-next" onclick="closeCheatSheet()">Got it</button> ' +
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeCheatSheet()">Close</button>' +
     '</div>' +
     '</div></div>';
 }
@@ -9083,7 +9088,7 @@ function ensureAdmin(cb) {
     '<input type="password" class="pincode" id="pin-input" maxlength="8" placeholder="••••" autofocus>' +
     '<div id="pin-msg" class="muted"></div>' +
     '<button class="btn-next" onclick="submitPin(pinCallback)">Unlock</button>' +
-    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button></div></div>';
+    '<button type="button" data-close-modal class="btn-reset" onclick="showTab(\'triage\')">Cancel</button></div></div>';
   window.pinCallback = cb;
 }
 async function submitPin(cb) {
@@ -10285,7 +10290,7 @@ function openImportRunbooks() {
     '<div id="imp-out"></div>' +
     '<div class="row" style="margin-top:0.8rem">' +
     '<button class="btn-next" onclick="impImport()">&#128190; Import (admin PIN)</button> ' +
-    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
+    '<button type="button" data-close-modal class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
     '</div>' +
     '</div></div>';
 }
@@ -10582,7 +10587,7 @@ function openBookExporter() {
     '</div>' +
     '<div class="row">' +
     '<button class="btn-next" onclick="bookGenerateAndPrint()">&#128218; Generate &amp; Print Book</button> ' +
-    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
+    '<button type="button" data-close-modal class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
     '</div>' +
     '</div></div>';
 }
@@ -10700,6 +10705,76 @@ function bookPlaybook(t) {
   html += '</div>';
   return html;
 }
+
+/* --- Unified modal close system (v30.1) ---
+   Every modal / popup / backdrop is closed through one of these helpers so that
+   Cancel, Close (x), backdrop, and Escape behave identically everywhere. */
+function closeModalById(id) {
+  if (!id) return false;
+  var el = document.getElementById(id);
+  if (el) { el.remove(); return true; }
+  return false;
+}
+
+function closeAllModals(onlyIfBackdrop) {
+  var closed = false;
+
+  /* Inline input modal (PIN prompts, askInput) is appended to <body>. */
+  var im = document.querySelector('.imodal');
+  if (im) { im.remove(); closed = true; }
+
+  /* Technician sign-in / registry / add-edit modals have the highest richness:
+     closing must route back to the registry for the add/edit form. */
+  if (typeof isTechModalOpen === 'function' && isTechModalOpen()) {
+    if (typeof closeTechModals === 'function') { closeTechModals(); closed = true; }
+  }
+
+  /* Reassign / elevate overlay restores the caller view it replaced. */
+  if (document.getElementById('nrm-tech') || document.getElementById('rr-tech')) {
+    if (typeof reopenCaller === 'function') { reopenCaller(); closed = true; }
+  }
+
+  /* Keyboard-shortcut cheat sheet. */
+  if (document.getElementById('cheat-overlay') && typeof closeCheatSheet === 'function') {
+    closeCheatSheet(); closed = true;
+  }
+
+  /* Command palette (kept in DOM, toggled by inline display style). */
+  var po = document.getElementById('palette-overlay');
+  if (po && po.style.display === 'flex') {
+    if (typeof window.closePalette === 'function') { window.closePalette(); }
+    closed = true;
+  }
+
+  /* Any remaining generic overlay rendered inside #app (import / book / branding /
+     PIN gate / unrelated #app .overlay layers). A bare backdrop click should treat
+     the active overlay as cancel-to-triage; otherwise fall through to showTab. */
+  if (document.querySelector('#app .overlay')) { showTab('triage'); closed = true; }
+
+  /* Active-jobs drawer (persistent element toggled with .open). */
+  var jd = document.getElementById('jobs-drawer');
+  if (jd && jd.classList && jd.classList.contains('open')) { jd.classList.remove('open'); }
+
+  /* Dropping an admin PIN gate should release its pending callback. */
+  if (window.pinCallback) { window.pinCallback = null; }
+
+  return closed;
+}
+
+/* Delegated (capture phase) so it fires BEFORE any element-level
+   event.stopPropagation(), guaranteeing modal buttons/backdrops always close. */
+document.addEventListener('click', function (ev) {
+  var t = ev.target;
+  if (!t || !t.closest) return;
+  if (t.closest('[data-close-modal], .modal-close')) {
+    if (ev.preventDefault) ev.preventDefault();
+    closeAllModals();
+    return;
+  }
+  if (t.classList && t.classList.contains('overlay')) {
+    if (!t.id || t.id === 'palette-overlay') closeAllModals();
+  }
+}, true);
 
 showTab('wallboard');
 </script>
@@ -11037,6 +11112,8 @@ showTab('wallboard');
       if (typeof closeCheatSheet === 'function') closeCheatSheet();
       if (palOverlay && palOverlay.style.display === 'flex') closePalette();
       if (drawer && drawer.classList.contains('open')) closeDrawer();
+      // Generic modals (Import / Book / Branding / Reassign / PIN gate) close on Esc too.
+      if (typeof closeAllModals === 'function') closeAllModals();
       // Live chat: Esc minimizes an open box, then closes a minimized one (preserves the session).
       const _chatShell = document.getElementById('chatShell');
       if (chatOpen && _chatShell){
@@ -11950,7 +12027,7 @@ function openTechAuth(){
   document.getElementById('app').innerHTML =
     '<div class="overlay" onclick="if(event.target===this)closeTechAuthModal()">' +
     '<div class="modal"><h3>&#129489;&#8205;&#128187; Technician Sign In ' +
-    '<button type="button" class="btn-reset" onclick="closeTechAuthModal()" style="float:right;padding:2px 8px" title="Close sign-in">&#10006;</button></h3>' +
+    '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeTechAuthModal()" style="float:right;padding:2px 8px" title="Close sign-in">&#10006;</button></h3>' +
     '<p class="muted">Enter your badge number and PIN to start (or resume) your technician shift for job attribution.</p>' +
     '<input class="pincode" id="tech-badge-input" placeholder="Badge (e.g. T-0001)" autocomplete="off" style="width:100%;box-sizing:border-box">' +
     '<input type="password" class="pincode" id="tech-pin-input" maxlength="8" placeholder="PIN ••••" style="width:100%;box-sizing:border-box;margin-top:8px">' +
@@ -11958,7 +12035,7 @@ function openTechAuth(){
     '<button type="button" class="btn-next" onclick="doTechAuth()">Sign In / Start Shift</button>' +
     (techAuthed ? '<button type="button" class="btn-reset" onclick="doTechSignOut()">Sign Out</button>' : '') +
     '<button type="button" class="btn-reset" onclick="openTechRegistry()">Manage Technicians (admin)</button>' +
-    '<button type="button" class="btn-reset" onclick="closeTechAuthModal()">Cancel</button></div></div>';
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeTechAuthModal()">Cancel</button></div></div>';
 }
 
 async function doTechAuth(){
@@ -12008,11 +12085,11 @@ async function openTechRegistry(){
   document.getElementById('app').innerHTML =
     '<div class="overlay" onclick="if(event.target===this)closeTechRegistry()">' +
     '<div class="modal" style="max-width:860px;width:92%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry ' +
-    '<button type="button" class="btn-reset" onclick="closeTechRegistry()" style="float:right;padding:2px 8px" title="Close registry">&#10006;</button></h3>' +
+    '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeTechRegistry()" style="float:right;padding:2px 8px" title="Close registry">&#10006;</button></h3>' +
     '<p class="muted">'+techList.length+' registered · '+tot+' on shift. Adding/editing requires the admin PIN.</p>' +
     '<button type="button" class="btn-next" onclick="newTechForm()">&#43; Add Technician</button> ' +
     '<button type="button" class="btn" onclick="openTechAuth()">Sign In</button> ' +
-    '<button type="button" class="btn-reset" onclick="closeTechRegistry()">Close</button>' +
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeTechRegistry()">Close</button>' +
     '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Name</th><th>Role</th><th>Status</th><th>Shift</th><th>Jobs</th><th></th></tr></thead>' +
     '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No technicians registered yet.</td></tr>') + '</tbody></table>' +
     '</div></div>';
@@ -12023,7 +12100,7 @@ function techFormHTML(t){
   techModalKind = t.id ? 'edit' : 'form';
   return '<div class="overlay" onclick="if(event.target===this)closeAddTechModal()">' +
     '<div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+' ' +
-    '<button type="button" class="btn-reset" onclick="closeAddTechModal()" style="float:right;padding:2px 8px" title="Close">&#10006;</button></h3>' +
+    '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeAddTechModal()" style="float:right;padding:2px 8px" title="Close">&#10006;</button></h3>' +
     '<input class="pincode" id="tf-name" placeholder="Full name" value="'+escJs(t.name||'')+'" style="width:100%;box-sizing:border-box">' +
     '<input class="pincode" id="tf-badge" placeholder="Badge (T-0001)" value="'+escJs(t.badge||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
     '<input class="pincode" id="tf-email" placeholder="Email" value="'+escJs(t.email||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
@@ -12033,7 +12110,7 @@ function techFormHTML(t){
     '<label style="margin-top:8px;display:block"><input type="checkbox" id="tf-active" '+(t.active?'checked':'')+'> Active</label>' +
     '<div id="tf-msg" class="muted"></div>' +
     '<button type="button" class="btn-next" onclick="saveTechForm(\''+escJs(t.id||'')+'\')">Save</button> ' +
-    '<button type="button" class="btn-reset" onclick="closeAddTechModal()">Cancel</button></div></div>';
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeAddTechModal()">Cancel</button></div></div>';
 }
 
 function newTechForm(){ ensureAdmin(function(){ document.getElementById('app').innerHTML = techFormHTML(null); }); }
@@ -12106,7 +12183,7 @@ async function techPickerModal(kind, id, code){
     '<input class="pincode" id="rr-notes" placeholder="Notes (optional)" style="width:100%;box-sizing:border-box;margin-top:6px">' +
     '<div id="rr-msg" class="muted"></div>' +
     '<button class="btn-next" onclick="submitReassign(\''+escJs(kind)+'\',\''+escJs(id||'')+'\',\''+escJs(code||'')+'\')">Assign</button> ' +
-    '<button class="btn-reset" onclick="reopenCaller()">Cancel</button></div></div>';
+    '<button type="button" data-close-modal class="btn-reset" onclick="reopenCaller()">Cancel</button></div></div>';
   window._reopenCaller = (kind === 'ticket') ? function(){ renderHome(''); }
     : (kind === 'booking') ? renderCalendarTab : renderRemoteTab;
 }
