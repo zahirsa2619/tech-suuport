@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v30.2"
+const APP_VERSION = "v31.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -1752,7 +1752,16 @@ func (s *technicianStore) upsert(t Technician, pin string) (Technician, error) {
 		t.ID = "tech-" + randHex(6)
 	}
 	if t.Badge == "" {
-		t.Badge = fmt.Sprintf("T-%04d", len(s.technicians)+1)
+		// Auto-assign the next available badge: scan existing badges for the
+		// highest numeric suffix and increment by one. This never collides even
+		// after deletions (the old count+1 formula could reuse an in-use badge).
+		maxN := 0
+		for _, ex := range s.technicians {
+			if n := parseBadgeSuffix(ex.Badge); n > maxN {
+				maxN = n
+			}
+		}
+		t.Badge = fmt.Sprintf("T-%04d", maxN+1)
 	}
 	if pin != "" {
 		salt := randHex(16)
@@ -1785,6 +1794,36 @@ func (s *technicianStore) delete(id string) error {
 	}
 	s.reindexLocked()
 	return nil
+}
+
+// parseBadgeSuffix extracts the numeric suffix from a badge like "T-0001" or
+// "0002" / "0002-A" and returns it as an int (0 when it has no numeric tail).
+func parseBadgeSuffix(badge string) int {
+	b := strings.TrimSpace(badge)
+	if b == "" {
+		return 0
+	}
+	// Drop any non-numeric prefix (e.g. "T-", "TECH-"), then read the digits.
+	lastDash := strings.LastIndexAny(b, "- :")
+	if lastDash >= 0 && lastDash+1 < len(b) && b[lastDash+1] >= '0' && b[lastDash+1] <= '9' {
+		b = b[lastDash+1:]
+	} else if first := strings.IndexAny(b, "0123456789"); first >= 0 {
+		b = b[first:]
+	} else {
+		return 0
+	}
+	// Truncate at the first trailing non-digit (e.g. "0001-A" -> "0001").
+	n := len(b)
+	for i := range b {
+		c := b[i]
+		if c < '0' || c > '9' {
+			n = i
+			break
+		}
+	}
+	b = b[:n]
+	num, _ := strconv.Atoi(b)
+	return num
 }
 
 // verifyPIN returns the technician matching id when its salted PIN matches.
@@ -4666,6 +4705,50 @@ func adminPIN() string {
 	return "1234"
 }
 
+// adminSessionTTL is how long an issued admin session token stays valid before
+// requalification. A fresh verify call issues a new token, so long-lived admin
+// work simply calls /api/auth/verify again.
+const adminSessionTTL = 24 * time.Hour
+
+// adminSessions tracks active admin session tokens (issued by handleAdminVerify)
+// so admin-gated endpoints can authorise by "current operator has an active
+// admin session token" in addition to the raw Admin PIN. Tokens are random,
+// expiring, and cleared lazily.
+var adminSessions = struct {
+	mu    sync.Mutex
+	valid map[string]time.Time
+}{valid: make(map[string]time.Time)}
+
+func grantAdminToken() string {
+	tok := "adm-" + randHex(24)
+	adminSessions.mu.Lock()
+	defer adminSessions.mu.Unlock()
+	for t, exp := range adminSessions.valid {
+		if time.Now().After(exp) {
+			delete(adminSessions.valid, t)
+		}
+	}
+	adminSessions.valid[tok] = time.Now().Add(adminSessionTTL)
+	return tok
+}
+
+func validAdminToken(tok string) bool {
+	if strings.TrimSpace(tok) == "" {
+		return false
+	}
+	adminSessions.mu.Lock()
+	defer adminSessions.mu.Unlock()
+	exp, ok := adminSessions.valid[tok]
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		delete(adminSessions.valid, tok)
+		return false
+	}
+	return true
+}
+
 func handleAdminCheck(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -4675,6 +4758,9 @@ func handleAdminCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminVerify validates the supplied admin PIN without brute force pain.
+// On success it issues an expiring admin session token the console keeps in the
+// session and sends on subsequent admin-gated calls via X-Admin-Token (mirrors
+// how technician sign-in tracks the operator via X-Tech-ID).
 func handleAdminVerify(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -4691,16 +4777,24 @@ func handleAdminVerify(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "invalid PIN"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	tok := grantAdminToken()
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "token": tok})
 }
 
+// requireAdmin grants access when the caller presents a valid Admin PIN
+// (X-Admin-PIN, legacy) OR an active admin session token (X-Admin-Token, issued
+// by /api/auth/verify). This lets the Add/Edit Technician workflow create a
+// technician as soon as the operator holds a verified admin session, or by
+// entering the Admin PIN inline in the form.
 func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	got := r.Header.Get("X-Admin-PIN")
-	if strings.TrimSpace(got) != adminPIN() {
-		writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "admin PIN required"})
-		return false
+	if strings.TrimSpace(r.Header.Get("X-Admin-PIN")) == adminPIN() {
+		return true
 	}
-	return true
+	if validAdminToken(r.Header.Get("X-Admin-Token")) {
+		return true
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "admin PIN required"})
+	return false
 }
 
 /* ================= v29.0: TECHNICIAN REGISTRY + AUTH HANDLERS =================
@@ -4789,6 +4883,18 @@ func handleUpsertTechnician(ts *technicianStore) http.HandlerFunc {
 			Skills: body.Skills,
 			Email:  strings.TrimSpace(body.Email),
 			Active: active,
+		}
+		// Duplicate badge protection: reject a badge already held by a
+		// different technician (case/space-insensitive) with a clear error so
+		// the UI can surface it instead of silently creating a duplicate or
+		// overwriting another operator's card.
+		if t.Badge != "" {
+			for _, ex := range ts.list() {
+				if ex.ID != t.ID && strings.EqualFold(strings.TrimSpace(ex.Badge), t.Badge) {
+					writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "badge already in use: " + t.Badge})
+					return
+				}
+			}
 		}
 		created := ""
 		if _, ok := ts.get(t.ID); t.ID != "" && !ok {
@@ -5313,6 +5419,320 @@ func handleReconciliation(store *ticketStore, bs *bookingStore, rs *remoteStore,
 			return
 		}
 		writeJSON(w, http.StatusOK, computeReconciliation(store, bs, rs, ts))
+	}
+}
+
+/* -------------------- Monthly Reports (v30.2) --------------------
+ * /api/reports?month=YYYY-MM backs the "Monthly Reports" section of the
+ * #/audit view: Company Workload & Progress plus per-technician performance.
+ * month accepts "YYYY-MM" (that calendar month, compared against the month
+ * before), "last" (the previous calendar month), or "all" (all time). */
+
+type reportPeriod struct {
+	TicketsTotal   int     `json:"tickets_total"`
+	Resolved       int     `json:"resolved"`
+	Unresolved     int     `json:"unresolved"`
+	SuccessPct     float64 `json:"success_pct"`
+	AvgCloseMin    float64 `json:"avg_close_min"`
+	RemoteSessions int     `json:"remote_sessions"`
+	OnSiteVisits   int     `json:"on_site_visits"`
+	Escalations    int     `json:"escalations"`
+	Open           int     `json:"open"`
+	InProgress     int     `json:"in_progress"`
+	TechsActive    int     `json:"techs_active"`
+}
+
+type reportWorkflowRow struct {
+	TreeID     string  `json:"tree_id"`
+	Count      int     `json:"count"`
+	Resolved   int     `json:"resolved"`
+	SuccessPct float64 `json:"success_pct"`
+}
+
+type reportTechRow struct {
+	ID          string         `json:"id"`
+	Badge       string         `json:"badge"`
+	Name        string         `json:"name"`
+	Role        string         `json:"role"`
+	JobsDone    int            `json:"jobs_done"`
+	Successful  int            `json:"successful"`
+	SuccessPct  float64        `json:"success_pct"`
+	Tickets     int            `json:"tickets"`
+	Resolved    int            `json:"resolved"`
+	RemoteJobs  int            `json:"remote_jobs"`
+	OnSiteJobs  int            `json:"on_site_jobs"`
+	Escalations int            `json:"escalations"`
+	AvgCloseMin float64        `json:"avg_close_min"`
+	Workflows   map[string]int `json:"workflows"`
+}
+
+type monthReport struct {
+	OK          bool                `json:"ok"`
+	Month       string              `json:"month"`
+	Label       string              `json:"label"`
+	Period      string              `json:"period"`
+	Summary     reportPeriod        `json:"summary"`
+	Previous    *reportPeriod       `json:"previous"`
+	Workflows   []reportWorkflowRow `json:"workflows"`
+	Technicians []reportTechRow     `json:"technicians"`
+}
+
+func parseReportTime(s string) (time.Time, bool) {
+	if strings.TrimSpace(s) == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func summarizeReportData(store *ticketStore, bs *bookingStore, rs *remoteStore, techs []Technician, month string, now time.Time) (reportPeriod, map[string]*reportTechRow, map[string]*reportWorkflowRow) {
+	var p reportPeriod
+	rows := map[string]*reportTechRow{}
+	wf := map[string]*reportWorkflowRow{}
+
+	byID := map[string]Technician{}
+	for i := range techs {
+		byID[techs[i].ID] = techs[i]
+	}
+	rowFor := func(techID string) *reportTechRow {
+		if r, ok := rows[techID]; ok {
+			return r
+		}
+		name, badge, role := techID, "", ""
+		if t, ok := byID[techID]; ok {
+			name, badge, role = t.Name, t.Badge, t.Role
+		} else if strings.HasPrefix(techID, "op:") {
+			name = strings.TrimPrefix(techID, "op:")
+		}
+		r := &reportTechRow{ID: techID, Name: name, Badge: badge, Role: role, Workflows: map[string]int{}}
+		rows[techID] = r
+		return r
+	}
+	attr := func(techID, operator string) string {
+		if techID != "" {
+			if _, ok := byID[techID]; ok {
+				return techID
+			}
+			return techID
+		}
+		if operator != "" {
+			for i := range techs {
+				if strings.EqualFold(techs[i].Name, operator) {
+					return techs[i].ID
+				}
+			}
+			return "op:" + operator
+		}
+		return "unassigned"
+	}
+	inMonth := func(t time.Time) bool {
+		if month == "all" {
+			return true
+		}
+		return t.Format("2006-01") == month
+	}
+
+	for _, tk := range store.all() {
+		ts_, ok := parseReportTime(tk.Timestamp)
+		if !ok || !inMonth(ts_) {
+			continue
+		}
+		p.TicketsTotal++
+		r := rowFor(attr(tk.AssignedTo, tk.Operator))
+		r.Tickets++
+		if tk.Resolution != "" {
+			p.Resolved++
+			r.Resolved++
+			r.Successful++
+			mins := now.Sub(ts_).Minutes()
+			if mins < 0 {
+				mins = 0
+			}
+			p.AvgCloseMin += mins
+			r.AvgCloseMin += mins
+			r.JobsDone++
+		} else {
+			p.Unresolved++
+			low := strings.ToLower(tk.Status)
+			switch low {
+			case "done", "resolved", "cancelled", "closed", "complete":
+			case "in progress", "in_progress", "progress":
+				p.InProgress++
+			default:
+				p.Open++
+			}
+		}
+		if tk.Escalated {
+			p.Escalations++
+			r.Escalations++
+		}
+		if tk.TreeID != "" {
+			w := wf[tk.TreeID]
+			if w == nil {
+				w = &reportWorkflowRow{TreeID: tk.TreeID}
+				wf[tk.TreeID] = w
+			}
+			w.Count++
+			r.Workflows[tk.TreeID]++
+			if tk.Resolution != "" {
+				w.Resolved++
+			}
+		}
+	}
+
+	for _, b := range bs.all() {
+		st, ok := parseReportTime(b.Start)
+		if !ok || !inMonth(st) {
+			continue
+		}
+		p.OnSiteVisits++
+		r := rowFor(attr(b.AssignedTo, b.Operator))
+		r.OnSiteJobs++
+		if strings.EqualFold(b.Status, "done") {
+			r.JobsDone++
+		}
+		if b.Escalated {
+			p.Escalations++
+			r.Escalations++
+		}
+	}
+
+	for _, s := range rs.list() {
+		ct, ok := parseReportTime(s.CreatedAt)
+		if !ok || !inMonth(ct) {
+			continue
+		}
+		p.RemoteSessions++
+		r := rowFor(attr(s.AssignedTo, ""))
+		r.RemoteJobs++
+		if strings.EqualFold(s.Status, "finished") {
+			r.JobsDone++
+		}
+		if s.Escalated {
+			p.Escalations++
+			r.Escalations++
+		}
+	}
+
+	for _, r := range rows {
+		if r.Tickets > 0 {
+			r.SuccessPct = round1(float64(r.Successful) / float64(r.Tickets) * 100)
+		}
+		if r.Resolved > 0 {
+			r.AvgCloseMin = round1(r.AvgCloseMin / float64(r.Resolved))
+		}
+		p.TechsActive++
+	}
+	for _, w := range wf {
+		if w.Count > 0 {
+			w.SuccessPct = round1(float64(w.Resolved) / float64(w.Count) * 100)
+		}
+	}
+	if p.TicketsTotal > 0 {
+		p.SuccessPct = round1(float64(p.Resolved) / float64(p.TicketsTotal) * 100)
+	}
+	if p.Resolved > 0 {
+		p.AvgCloseMin = round1(p.AvgCloseMin / float64(p.Resolved))
+	}
+	return p, rows, wf
+}
+
+func round1(x float64) float64 {
+	return math.Round(x*10) / 10
+}
+
+func computeMonthReport(store *ticketStore, bs *bookingStore, rs *remoteStore, ts *technicianStore, period string) monthReport {
+	now := time.Now().UTC()
+	rep := monthReport{OK: true, Period: period}
+	techs := ts.list()
+
+	cur, prev := "", ""
+	switch period {
+	case "all":
+		cur, prev = "all", ""
+	case "last":
+		cur = now.AddDate(0, -1, 0).Format("2006-01")
+		prev = now.AddDate(0, -2, 0).Format("2006-01")
+	default:
+		if _, err := time.Parse("2006-01", period); err != nil || len(period) != 7 {
+			cur = now.Format("2006-01")
+		} else {
+			cur = period
+			if t, err := time.Parse("2006-01", cur); err == nil {
+				prev = t.AddDate(0, -1, 0).Format("2006-01")
+			}
+		}
+	}
+	rep.Month = cur
+	if cur == "all" {
+		rep.Label = "All Time"
+	} else if t, err := time.Parse("2006-01", cur); err == nil {
+		rep.Label = t.Format("Jan 2006")
+	} else {
+		rep.Label = cur
+	}
+
+	curSummary, curRows, curWf := summarizeReportData(store, bs, rs, techs, cur, now)
+	var prevSummary *reportPeriod
+	if prev != "" {
+		ps, _, _ := summarizeReportData(store, bs, rs, techs, prev, now)
+		prevSummary = &ps
+	}
+	rep.Summary = curSummary
+	rep.Previous = prevSummary
+
+	wfList := make([]reportWorkflowRow, 0, len(curWf))
+	for _, w := range curWf {
+		wfList = append(wfList, *w)
+	}
+	sort.Slice(wfList, func(i, j int) bool {
+		if wfList[i].Count != wfList[j].Count {
+			return wfList[i].Count > wfList[j].Count
+		}
+		return wfList[i].TreeID < wfList[j].TreeID
+	})
+	rep.Workflows = wfList
+
+	techList := make([]reportTechRow, 0, len(curRows))
+	for _, r := range curRows {
+		if r.ID == "unassigned" && r.JobsDone == 0 && r.Tickets == 0 {
+			continue
+		}
+		techList = append(techList, *r)
+	}
+	sort.Slice(techList, func(i, j int) bool {
+		if techList[i].JobsDone != techList[j].JobsDone {
+			return techList[i].JobsDone > techList[j].JobsDone
+		}
+		return techList[i].Name < techList[j].Name
+	})
+	if techList == nil {
+		techList = []reportTechRow{}
+	}
+	rep.Technicians = techList
+
+	if rep.Workflows == nil {
+		rep.Workflows = []reportWorkflowRow{}
+	}
+	return rep
+}
+
+// handleReports returns the monthly Company Workload & Progress and
+// Technician Performance report for ?month=YYYY-MM (or "last"/"all").
+func handleReports(store *ticketStore, bs *bookingStore, rs *remoteStore, ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		period := r.URL.Query().Get("month")
+		if strings.TrimSpace(period) == "" {
+			period = time.Now().UTC().Format("2006-01")
+		}
+		writeJSON(w, http.StatusOK, computeMonthReport(store, bs, rs, ts, period))
 	}
 }
 
@@ -6933,6 +7353,7 @@ let visitedEscalation = false; // true when the operator reached an escalation e
 let lastProbe = null;          // last network probe result object
 let adminUnlocked = false;     // session-level PIN state for the Tree Editor
 let adminPINValue = '';        // last verified PIN (held in-session for databank writes)
+let adminToken = '';           // expiring admin session token from /api/auth/verify (active admin session)
 let probeTabResult = null;     // last probe result shown in the Live Probe tab
 const DEFAULT_OPERATORS = ['cli','audit','tier1','tier2','netadmin','sysadmin'];
 
@@ -9119,6 +9540,7 @@ async function submitPin(cb) {
   if (d.ok) {
     adminUnlocked = true;
     adminPINValue = pin;
+    if (d.token) adminToken = d.token;
     toast('Admin unlocked.');
     window.pinCallback = null;
     closeModalLayer();
@@ -12159,30 +12581,54 @@ async function openTechRegistry(){
   );
 }
 
+function nextBadgeId(){
+  let max = 0;
+  (techList || []).forEach(function(t){
+    const m = String(t.badge || '').match(/(?:[Tt][Ee][Cc][Hh]-?\s*)?(?:\d+)/);
+    if (m) { const n = parseInt(m[0], 10); if (n > max) max = n; }
+  });
+  return 'T-' + String(max + 1).padStart(4, '0');
+}
+
+function techField(id, label, placeholder, value, extra){
+  extra = extra || '';
+  return '<label style="display:block;margin-top:10px;font-weight:600;font-size:12px;letter-spacing:.03em">'+label+'</label>' +
+    '<input class="pincode" id="'+id+'" placeholder="'+escJs(placeholder)+'" value="'+escJs(value||'')+'" style="width:100%;box-sizing:border-box" '+extra+'>';
+}
+
 function techFormHTML(t){
   t = t || { id:'', name:'', badge:'', role:'tech', email:'', skills:[], active:true };
   techModalKind = t.id ? 'edit' : 'form';
-  return '<div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+' ' +
+  const autoBadge = t.badge ? t.badge : nextBadgeId();
+  return '<div class="modal" style="max-width:560px;width:92%;max-height:88vh;overflow:auto">' +
+    '<h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+' ' +
     '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeAddTechModal()" style="float:right;padding:2px 8px" title="Close">&#10006;</button></h3>' +
-    '<input class="pincode" id="tf-name" placeholder="Full name" value="'+escJs(t.name||'')+'" style="width:100%;box-sizing:border-box">' +
-    '<input class="pincode" id="tf-badge" placeholder="Badge (T-0001)" value="'+escJs(t.badge||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
-    '<input class="pincode" id="tf-email" placeholder="Email" value="'+escJs(t.email||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
-    '<input class="pincode" id="tf-role" placeholder="Role (tech / senior / manager)" value="'+escJs(t.role||'tech')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
-    '<input class="pincode" id="tf-skills" placeholder="Skills (comma separated)" value="'+escJs((t.skills||[]).join(', '))+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
-    '<input type="password" class="pincode" id="tf-pin" maxlength="8" placeholder="PIN (leave blank to keep)" style="width:100%;box-sizing:border-box;margin-top:8px">' +
-    '<label style="margin-top:8px;display:block"><input type="checkbox" id="tf-active" '+(t.active?'checked':'')+'> Active</label>' +
+    '<p class="muted">'+ (t.id ? 'Update the technician record.' : 'The next available Badge ID is pre-filled and editable. Saving requires the admin PIN (or an active admin session).') + '</p>' +
+    techField('tf-name', 'Full Name', 'e.g. Alice Technician', t.name) +
+    techField('tf-badge', 'Badge ID', 'e.g. T-0001 (auto-assigned)', autoBadge, 'title="Next available badge ID — editable"') +
+    techField('tf-email', 'Email', 'e.g. alice@example.com', t.email) +
+    techField('tf-role', 'Role', 'tech / lead / admin', t.role||'tech') +
+    techField('tf-skills', 'Skills', 'networking, wifi, hardware (comma separated)', (t.skills||[]).join(', ')) +
+    '<label style="display:block;margin-top:10px;font-weight:600;font-size:12px;letter-spacing:.03em">Technician PIN</label>' +
+    '<input type="password" class="pincode" id="tf-pin" maxlength="8" placeholder="4-8 digit shift PIN (leave blank to keep existing)" style="width:100%;box-sizing:border-box">' +
+    '<label style="display:block;margin-top:10px;font-weight:600;font-size:12px;letter-spacing:.03em">Admin PIN</label>' +
+    '<input type="password" class="pincode" id="tf-admin-pin" maxlength="8" placeholder="Required to save (or use an active admin session)" style="width:100%;box-sizing:border-box">' +
+    '<label style="margin-top:10px;display:block"><input type="checkbox" id="tf-active" '+(t.active?'checked':'')+'> Active</label>' +
     '<div id="tf-msg" class="muted"></div>' +
     '<button type="button" class="btn-next" onclick="saveTechForm(\''+escJs(t.id||'')+'\')">Save</button> ' +
     '<button type="button" data-close-modal class="btn-reset" onclick="closeAddTechModal()">Cancel</button></div>';
 }
 
-function newTechForm(){ ensureAdmin(function(){ openModalLayer(techFormHTML(null), closeAddTechModal); }); }
+function newTechForm(){
+  // The form carries its own Admin PIN field, so no upstream admin gate is
+  // needed: saving works when the operator holds an active admin session token
+  // OR enters a valid Admin PIN in the form.
+  openModalLayer(techFormHTML(null), closeAddTechModal);
+}
 
 function editTechForm(id){
-  ensureAdmin(function(){
-    const t = techList.find(function(x){ return x.id === id; });
-    openModalLayer(techFormHTML(t || { id: id }), closeAddTechModal);
-  });
+  const t = techList.find(function(x){ return x.id === id; });
+  openModalLayer(techFormHTML(t || { id: id }), closeAddTechModal);
 }
 
 async function saveTechForm(id){
@@ -12193,16 +12639,28 @@ async function saveTechForm(id){
   const skills = (document.getElementById('tf-skills') && document.getElementById('tf-skills').value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
   const pin = document.getElementById('tf-pin') ? document.getElementById('tf-pin').value.trim() : '';
   const active = !document.getElementById('tf-active') || document.getElementById('tf-active').checked;
+  const adminPinField = document.getElementById('tf-admin-pin') ? document.getElementById('tf-admin-pin').value.trim() : '';
   const msg = document.getElementById('tf-msg');
+  if (!name) { if (msg) msg.innerHTML = '<span class="bad">Full name is required.</span>'; return; }
+  if (!badge) { if (msg) msg.innerHTML = '<span class="bad">Badge ID is required.</span>'; return; }
+  if (!adminPinField && !adminUnlocked && !adminToken) { if (msg) msg.innerHTML = '<span class="bad">Enter the Admin PIN to save.</span>'; return; }
   const body = { id: id || undefined, name: name, badge: badge, role: role, email: email, skills: skills, active: active };
   if (pin) body.pin = pin;
+  const h = { 'Content-Type': 'application/json' };
+  h['X-Admin-PIN'] = adminPinField || adminPINValue || '';
+  if (adminToken) h['X-Admin-Token'] = adminToken;
   const r = await fetch('/api/technicians', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: h,
     body: JSON.stringify(body)
   });
   const d = await r.json();
-  if (!d || !d.ok) { if (msg) msg.innerHTML = '<span class="bad">' + esc(d && d.error || 'Save failed.') + '</span>'; return; }
+  if (!d || !d.ok) {
+    if (msg) msg.innerHTML = '<span class="bad">' + esc(d && d.error || 'Save failed.') + '</span>';
+    if (r.status === 401) { if (msg) msg.innerHTML = '<span class="bad">Admin PIN required and not valid.</span>'; }
+    return;
+  }
+  if (adminPinField) { adminUnlocked = true; adminPINValue = adminPinField; if (d.token) adminToken = d.token; }
   toast('Technician saved.');
   await loadTechList();
   openTechRegistry();
@@ -12227,10 +12685,12 @@ async function confirmAdmin(){
   if (adminPIN === null) return false;
   const r = await fetch('/api/auth/verify', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ pin: adminPIN }) });
   const d = await r.json();
-  if (d && d.ok) { adminUnlocked = true; adminPINValue = adminPIN; return true; }
+  if (d && d.ok) { adminUnlocked = true; adminPINValue = adminPIN; if (d.token) adminToken = d.token; return true; }
   toast('Incorrect admin PIN.', true);
   return false;
 }
+
+function currentTechHeaders(){ return { 'Content-Type': 'application/json', 'X-Admin-PIN': adminPINValue || '', 'X-Admin-Token': adminToken || '' }; }
 
 /* -- Reassign / escalate UI -- */
 async function techPickerModal(kind, id, code){
@@ -12276,6 +12736,145 @@ function reassignBooking(id){ techPickerModal('booking', id, ''); }
 function reassignRemote(code){ techPickerModal('remote', code, ''); }
 
 /* -- v29.0: Audit / Reconciliation view (#/audit) -- */
+/* -- v30.2: Monthly Reports card (Company Workload & per-technician) -- */
+let auditReport = null;
+let auditMonth = 'all';
+let auditSortKey = 'jobs_done';
+let auditSortAsc = false;
+
+function fmtNum(n){
+  if (n == null || isNaN(n)) return '0';
+  return Number(n).toLocaleString();
+}
+function escCSV(s){
+  s = String(s == null ? '' : s);
+  return '"' + s.replace(/"/g, '""').replace(/\r/g, ' ').replace(/\n/g, ' ') + '"';
+}
+function monthOptions(){
+  const opts = [
+    { v: 'all', l: 'All time' },
+    { v: 'last', l: 'Previous month' }
+  ];
+  const cur = new Date();
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(cur.getFullYear(), cur.getMonth() - i, 1);
+    const v = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    const l = d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
+    opts.push({ v: v, l: l });
+  }
+  return opts;
+}
+function reportDelta(cur, prev, key){
+  if (prev == null || key == null) return '';
+  const c = cur ? cur[key] || 0 : 0;
+  const p = prev[key] || 0;
+  const diff = c - p;
+  const cls = diff > 0 ? 'ok' : (diff < 0 ? 'bad' : 'muted');
+  return ' <small class="' + cls + '">' + (diff > 0 ? '+' : '') + fmtNum(diff) + '</small>';
+}
+function auditTechCompare(a, b){
+  const ka = a[auditSortKey] || 0;
+  const kb = b[auditSortKey] || 0;
+  if (ka !== kb) return auditSortAsc ? ka - kb : kb - ka;
+  return (a.name || '').localeCompare(b.name || '');
+}
+function sortAuditTech(list){
+  const arr = list.slice();
+  arr.sort(auditTechCompare);
+  return arr;
+}
+function exportReportCSV(rep){
+  if (!rep) return;
+  const rows = [];
+  rows.push(['Metric', 'Current', 'Previous'].join(','));
+  const s = rep.summary || {};
+  const prev = rep.previous || {};
+  rows.push(['Tickets', s.tickets_total || 0, prev.tickets_total || 0].join(','));
+  rows.push(['Resolved', s.resolved || 0, prev.resolved || 0].join(','));
+  rows.push(['Unresolved', s.unresolved || 0, prev.unresolved || 0].join(','));
+  rows.push(['Success %', s.success_pct != null ? s.success_pct : 0, prev.success_pct != null ? prev.success_pct : 0].join(','));
+  rows.push(['On-site visits', s.on_site_visits || 0, prev.on_site_visits || 0].join(','));
+  rows.push(['Remote sessions', s.remote_sessions || 0, prev.remote_sessions || 0].join(','));
+  rows.push(['Escalations', s.escalations || 0, prev.escalations || 0].join(','));
+  rows.push(['Open', s.open || 0, prev.open || 0].join(','));
+  rows.push(['In progress', s.in_progress || 0, prev.in_progress || 0].join(','));
+  rows.push(['Technicians active', s.techs_active || 0, prev.techs_active || 0].join(','));
+  rows.push('');
+  rows.push(['Technician', 'Jobs done', 'Successful', 'Success %', 'Tickets', 'Resolved', 'Remote jobs', 'On-site jobs', 'Escalations'].join(','));
+  (rep.technicians || []).forEach(function(t){
+    rows.push([
+      escCSV(t.name || t.id || ''), t.jobs_done || 0, t.successful || 0,
+      t.success_pct != null ? t.success_pct : 0, t.tickets || 0, t.resolved || 0,
+      t.remote_jobs || 0, t.on_site_jobs || 0, t.escalations || 0
+    ].join(','));
+  });
+  rows.push('');
+  rows.push(['Workflow', 'Count', 'Resolved', 'Success %'].join(','));
+  (rep.workflows || []).forEach(function(w){
+    rows.push([escCSV(w.tree_id || ''), w.count || 0, w.resolved || 0, w.success_pct != null ? w.success_pct : 0].join(','));
+  });
+  downloadBlob(rows.join('\r\n'), 'monthly-report-' + (rep.month || 'all') + '.csv', 'text/csv');
+}
+function buildReportHTML(rep){
+  if (!rep) return '';
+  const s = rep.summary || {};
+  const prev = rep.previous || null;
+  const del = function(k){ return reportDelta(s, prev, k); };
+  const kpi = function(label, val, accent){
+    const cls = accent === 'ok' ? ' ok' : (accent === 'bad' ? ' bad' : (accent === 'warn' ? ' warn' : ''));
+    return '<div class="kpi-card"><div class="k">' + esc(label) + '</div><div class="v' + cls + '">' + val + '</div></div>';
+  };
+  const successPct = s.success_pct != null ? s.success_pct.toFixed(1) : '0.0';
+  const techs = sortAuditTech(rep.technicians || []);
+  const techRows = techs.map(function(t){
+    const pct = t.success_pct != null ? t.success_pct.toFixed(1) : '0.0';
+    return '<tr><td>' + esc(t.badge || '') + '</td><td>' + esc(t.name || t.id || '') + '</td><td>' + esc(t.role || '') + '</td>' +
+      '<td>' + fmtNum(t.jobs_done || 0) + '</td><td>' + fmtNum(t.successful || 0) + '</td><td>' + pct + '%</td>' +
+      '<td>' + fmtNum(t.tickets || 0) + '</td><td>' + fmtNum(t.resolved || 0) + '</td>' +
+      '<td>' + fmtNum(t.remote_jobs || 0) + '</td><td>' + fmtNum(t.on_site_jobs || 0) + '</td>' +
+      '<td>' + fmtNum(t.escalations || 0) + '</td></tr>';
+  }).join('');
+  const wfRows = (rep.workflows || []).map(function(w){
+    const pct = w.success_pct != null ? w.success_pct.toFixed(1) : '0.0';
+    return '<tr><td>' + esc(w.tree_id || '') + '</td><td>' + fmtNum(w.count || 0) + '</td><td>' + fmtNum(w.resolved || 0) + '</td><td>' + pct + '%</td></tr>';
+  }).join('');
+  const sortAttr = function(k){
+    return ' onclick="auditSortKey=' + (k === 'name' ? "'name'" : "'" + k + "'")  + ';auditSortAsc=!auditSortAsc;renderAuditTab()" style="cursor:pointer"';
+  };
+  let html = '<div class="wb-card" style="margin-bottom:14px"><div class="wb-h">Monthly Reports - ' + esc(rep.label || rep.month || '') + '</div>' +
+    '<div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap">' +
+      '<select id="audit-month" onchange="auditMonth=this.value;renderAuditTab()" style="padding:6px 8px;background:var(--wb-card);color:var(--wb-fg);border:1px solid rgba(99,102,241,0.25);border-radius:8px">' +
+        monthOptions().map(function(o){
+          return '<option value="' + o.v + '"' + (o.v === auditMonth ? ' selected' : '') + '>' + o.l + '</option>';
+        }).join('') +
+      '</select>' +
+      '<button onclick="exportReportCSV(auditReport)" style="padding:6px 12px;background:var(--wb-cyan, #38bdf8);color:#0b1120;border:none;border-radius:8px;font-weight:600;cursor:pointer">&#8681; Download CSV</button>' +
+      '<button onclick="window.print()" style="padding:6px 12px;background:var(--wb-card);color:var(--wb-fg);border:1px solid rgba(99,102,241,0.25);border-radius:8px;font-weight:600;cursor:pointer">Print</button>' +
+    '</div>' +
+    '<div class="kpi-ribbon">' +
+      kpi('Tickets', fmtNum(s.tickets_total || 0) + del('tickets_total'), '') +
+      kpi('Resolved', fmtNum(s.resolved || 0) + del('resolved'), 'ok') +
+      kpi('Unresolved', fmtNum(s.unresolved || 0) + del('unresolved'), 'warn') +
+      kpi('Success', successPct + '%' + del('success_pct'), '') +
+      kpi('On-site visits', fmtNum(s.on_site_visits || 0) + del('on_site_visits'), '') +
+      kpi('Remote sessions', fmtNum(s.remote_sessions || 0) + del('remote_sessions'), '') +
+      kpi('Escalations', fmtNum(s.escalations || 0) + del('escalations'), 'bad') +
+      kpi('Open', fmtNum(s.open || 0) + del('open'), '') +
+      kpi('In progress', fmtNum(s.in_progress || 0) + del('in_progress'), '') +
+      kpi('Techs active', fmtNum(s.techs_active || 0) + del('techs_active'), '') +
+    '</div>' +
+    '<div class="wb-h" style="margin-top:14px">Workflow breakdown</div>' +
+    '<table class="tbl"><thead><tr><th>Workflow</th><th>Count</th><th>Resolved</th><th>Success %</th></tr></thead>' +
+    '<tbody>' + (wfRows || '<tr><td colspan="4" class="muted">No workflow data for this period.</td></tr>') + '</tbody></table>' +
+    '<div class="wb-h" style="margin-top:14px">Technician performance</div>' +
+    '<table class="tbl"><thead><tr>' +
+      '<th>Badge</th><th>' + (auditSortKey === 'name' ? '&#9650;' : '') + ' Name' + '</th><th>Role</th>' +
+      '<th' + sortAttr('jobs_done') + '>Jobs done' + (auditSortKey === 'jobs_done' ? ' &#9650;' : '') + '</th>' +
+      '<th>Successful</th><th>Success %</th><th>Tickets</th><th>Resolved</th><th>Remote jobs</th><th>On-site jobs</th><th>Escalations</th>' +
+    '</tr></thead><tbody>' + (techRows || '<tr><td colspan="11" class="muted">No technician data for this period.</td></tr>') + '</tbody></table>' +
+  '</div>';
+  return html;
+}
 async function renderAuditTab(){
   const app = document.getElementById('app');
   if (!app) return;
@@ -12290,6 +12889,11 @@ async function renderAuditTab(){
     const d = await ar.json();
     if (d && Array.isArray(d.events)) events = d.events;
   } catch(e){}
+  try {
+    const qr = await fetch('/api/reports?month=' + encodeURIComponent(auditMonth));
+    const qd = await qr.json();
+    if (qd && qd.ok) auditReport = qd;
+  } catch(e){}
   const tot = rec.totals || {};
   const techRows = (rec.by_technician || []).map(function(t){
     return '<tr><td>'+esc(t.badge || '')+'</td><td>'+esc(t.name || '')+'</td><td>'+esc(t.role || '')+'</td>' +
@@ -12300,6 +12904,7 @@ async function renderAuditTab(){
     return '<tr><td>'+esc(e.ts || '')+'</td><td>'+esc(e.action || '')+'</td><td>'+esc(e.actor || '')+'</td><td>'+esc(e.target || '')+'</td><td>'+esc(e.detail || '')+'</td></tr>';
   }).join('');
   app.innerHTML =
+    buildReportHTML(auditReport) +
     '<div class="wb-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:14px">' +
       '<div class="wb-card"><div class="wb-h">Tickets</div><div class="big-num">'+(tot.tickets||0)+'</div><div class="muted">'+(tot.unassigned_tickets||0)+' unassigned</div></div>' +
       '<div class="wb-card"><div class="wb-h">Bookings</div><div class="big-num">'+(tot.bookings||0)+'</div><div class="muted">'+(tot.unassigned_bookings||0)+' unassigned</div></div>' +
@@ -12633,6 +13238,7 @@ func main() {
 	http.HandleFunc("/api/remote/reassign", handleRemoteReassign(rs, techs))
 
 	http.HandleFunc("/api/reconciliation", handleReconciliation(store, bs, rs, techs))
+	http.HandleFunc("/api/reports", handleReports(store, bs, rs, techs))
 	http.HandleFunc("/api/audit", handleAudit())
 	http.HandleFunc("/metrics", handleMetrics(store, bs, rs, techs, nil))
 

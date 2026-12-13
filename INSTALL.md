@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v30.2)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v31.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
 
@@ -282,3 +282,29 @@ curl -s -X POST http://<SERVER_IP>:8080/api/remote/task \
 #  each command waits for remote approval, then reports via /poll + /result)
 ```
 Set `PUBLIC_URL` so `public_url` in the create response points at the real hostname for use in an emailed/QR link.
+
+## 5c. v31.0 Monthly Reports & Technician Performance Dashboard
+
+v31.0 ships a **Monthly Reports** card in the **Audit** tab (`#/audit`) showing **Company Workload & Progress** plus **per-technician performance**, backed by a new endpoint:
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| GET | `/api/reports?month=YYYY-MM` | Monthly report for the given calendar month. `month` also accepts `last` (previous calendar month) or `all` (all time); when omitted it defaults to the current calendar month. |
+
+### Response shape
+
+Returns `monthReport` JSON:
+
+* `ok` (bool), `month` (e.g. `"2026-11"`, `"all"`), `label` (e.g. `"Nov 2026"`), `period`.
+* `summary` — Company KPI: `tickets_total`, `resolved`, `unresolved`, `success_pct`, `avg_close_min`, `remote_sessions`, `on_site_visits`, `escalations`, `open`, `in_progress`, `techs_active`.
+* `previous` — the same shape for the immediately preceding period, enabling **month-over-month deltas** (nullable for `month=all`).
+* `workflows` — per decision-tree rows: `tree_id`, `count`, `resolved`, `success_pct`.
+* `technicians` — sortable leaderboard rows: `id`, `badge`, `name`, `role`, `jobs_done`, `successful`, `success_pct`, `tickets`, `resolved`, `remote_jobs`, `on_site_jobs`, `escalations`, `avg_close_min`, `workflows`.
+
+In the UI the KPI cards tick **month-over-month deltas** (green `+N` / red `−N` vs the prior period), a **Workflow breakdown** table lists counts / resolved / success % per tree, and the **Technician leaderboard** is sortable (click column headers). The card provides **CSV download** (`monthly-report-<period>.csv`) and **Print** exports.
+
+Example:
+```bash
+curl -s "http://<SERVER_IP>:8080/api/reports?month=all"
+# -> {"ok":true,"month":"all","label":"All Time","period":"all","summary":{...},"previous":null,"workflows":[...],"technicians":[...]}
+```
