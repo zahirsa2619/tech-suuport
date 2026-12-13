@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v29.0"
+const APP_VERSION = "v30.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -932,6 +932,29 @@ func effectivePublicURL(r *http.Request) string {
 	return ""
 }
 
+// clientIP resolves the best-effort client IP for audit logging. It prefers
+// Cloudflare's CF-Connecting-IP, then the standard X-Forwarded-For (first hop),
+// then falls back to RemoteAddr (stripping the port). It is best-effort and
+// never blocks the request.
+func clientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
+		return ip
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+			return first
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
 // tokenLocked returns true when REQUIRE_CLIENT_TOKEN is enabled and the request
 // does not carry a matching X-Client-Token. It is false (not enforced) when
 // CLIENT_TOKEN is blank so misconfiguration cannot lock everyone out.
@@ -1131,6 +1154,21 @@ func (rs *remoteStore) list() []*remoteSession {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out
+}
+
+// setNotes updates the live note field on a remote session. Returns false if
+// the session does not exist.
+func (rs *remoteStore) setNotes(code, notes string) bool {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	s, ok := rs.sessions[code]
+	if !ok {
+		return false
+	}
+	if notes != s.Notes {
+		s.Notes = notes
+	}
+	return true
 }
 
 // queueTask appends a new task to a session (operator-driven). Returns the task.
@@ -4797,6 +4835,7 @@ func handleDeleteTechnician(ts *technicianStore) http.HandlerFunc {
 
 // handleTechnicianAuth verifies a technician's PIN. On success it returns the
 // sanitised profile plus a signed-in flag the UI persists in the session header.
+// Auth events are recorded to the audit trail as tech_login_success / tech_login_failed.
 func handleTechnicianAuth(ts *technicianStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -4813,7 +4852,9 @@ func handleTechnicianAuth(ts *technicianStore) http.HandlerFunc {
 			return
 		}
 		id := strings.TrimSpace(body.ID)
+		identifier := id
 		if id == "" && strings.TrimSpace(body.Badge) != "" {
+			identifier = strings.TrimSpace(body.Badge)
 			// Resolve the badge (e.g. "T-0001") to a technician ID.
 			for _, t := range ts.list() {
 				if strings.EqualFold(strings.TrimSpace(t.Badge), strings.TrimSpace(body.Badge)) {
@@ -4822,18 +4863,39 @@ func handleTechnicianAuth(ts *technicianStore) http.HandlerFunc {
 				}
 			}
 		}
+		ip := clientIP(r)
 		t, ok := ts.verifyPIN(id, strings.TrimSpace(body.PIN))
 		if !ok {
+			reason := "invalid_pin"
+			if id == "" {
+				reason = "not_found"
+			} else if tech, exists := ts.get(id); exists {
+				if !tech.Active || tech.PINHash == "" {
+					reason = "inactive_tech"
+				}
+			} else {
+				reason = "not_found"
+			}
+			auditTarget := id
+			if auditTarget == "" {
+				auditTarget = identifier
+			}
+			audit.add(auditEntry{Action: "tech_login_failed", Actor: "system", Target: auditTarget, Detail: "auth failed: " + reason + " ip=" + ip})
 			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "invalid technician id or PIN"})
 			return
 		}
 		t.PINHash = ""
-		audit.add(auditEntry{Action: "signin", Actor: t.ID, Target: t.ID, Detail: "technician signed in"})
+		actor := t.ID
+		if actor == "" {
+			actor = t.Badge
+		}
+		audit.add(auditEntry{Action: "tech_login_success", Actor: currentTechName(ts, actor), Target: t.ID, Detail: "badge=" + t.Badge + " name=" + t.Name + " ip=" + ip})
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "signed_in": true, "technician": t})
 	}
 }
 
-// handleTechnicianSignout clears the caller's signed-in state (idempotent).
+// handleTechnicianSignout clears the caller's signed-in state (idempotent) and
+// records a tech_signout audit event when a technician id is supplied.
 func handleTechnicianSignout(ts *technicianStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -4842,7 +4904,13 @@ func handleTechnicianSignout(ts *technicianStore) http.HandlerFunc {
 		}
 		id := techIDFromRequest(r)
 		if id != "" {
-			audit.add(auditEntry{Action: "signout", Actor: id, Target: id, Detail: "technician signed out"})
+			ip := clientIP(r)
+			actor := currentTechName(ts, id)
+			badge := id
+			if t, ok := ts.get(id); ok {
+				badge = t.Badge
+			}
+			audit.add(auditEntry{Action: "tech_signout", Actor: actor, Target: id, Detail: "badge=" + badge + " ip=" + ip})
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "signed_in": false})
 	}
@@ -10964,6 +11032,8 @@ showTab('wallboard');
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
     if (e.key === 'k' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); openPalette(); return; }
     if (e.key === 'Escape'){
+      // Technician modals (auth / registry / add / edit) get Esc close priority.
+      if (typeof isTechModalOpen === 'function' && isTechModalOpen() && typeof closeTechModals === 'function'){ closeTechModals(); return; }
       if (typeof closeCheatSheet === 'function') closeCheatSheet();
       if (palOverlay && palOverlay.style.display === 'flex') closePalette();
       if (drawer && drawer.classList.contains('open')) closeDrawer();
@@ -11057,18 +11127,27 @@ async function renderRemoteTab(){
   if (!app) return;
   let sessions = [];
   try { const r = await fetch('/api/remote/status'); const d = await r.json(); if (d && d.sessions) sessions = d.sessions; } catch(e){}
-  const rows = sessions.map(s =>
-    '<tr>' +
+  const rows = sessions.map(s => {
+    const badges = [];
+    if (s.status === 'connected') badges.push('<span class="tag" style="background:rgba(63,222,163,.15);color:var(--wb-mint)">on-device connected</span>');
+    if (s.control_allowed) badges.push('<span class="tag" style="background:rgba(121,197,255,.15);color:var(--wb-cyan)">control consented</span>');
+    if (s.escalated) badges.push('<span class="tag" style="background:rgba(255,183,102,.15);color:var(--wb-amber)">escalated</span>');
+    if (s.assigned_to) badges.push('<span class="tag" style="background:rgba(178,163,255,.15);color:var(--wb-violet)">assigned</span>');
+    return '<tr>' +
       '<td>'+esc(s.code)+'</td>' +
-      '<td>'+esc(s.status||'open')+'</td>' +
-      '<td>'+esc(s.os||'')+'</td>' +
-      '<td>'+esc(s.notes||'')+'</td>' +
+      '<td>'+esc(s.status||'ready')+'</td>' +
+      '<td>'+esc(s.os||'—')+'</td>' +
+      '<td class="muted">'+esc((s.notes||'').slice(0,40)||'—')+'</td>' +
+      '<td>'+(badges.join('')||'<span class="muted">—</span>')+'</td>' +
       '<td>'+(s.last_seen?esc(new Date(s.last_seen).toLocaleTimeString()):'—')+'</td>' +
       '<td>'+(s.commands_done||0)+'</td>' +
       '<td><button class="btn mini" onclick="openRemote(\''+escJs(s.code)+'\')">Open</button> ' +
+      '<button class="btn mini" onclick="copyRemotePortal(\''+escJs(s.code)+'\')">Copy link</button> ' +
+      '<button class="btn mini" onclick="remoteToTicket(\''+escJs(s.code)+'\')">Ticket</button> ' +
       '<button class="btn mini" onclick="reassignRemote(\''+escJs(s.code)+'\')">Assign</button> ' +
       '<button class="btn mini danger" onclick="endRemote(\''+escJs(s.code)+'\')">End</button></td>' +
-    '</tr>').join('');
+    '</tr>';
+  }).join('');
 
   app.innerHTML =
     '<div class="wb-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:14px">' +
@@ -11077,12 +11156,23 @@ async function renderRemoteTab(){
         '<p class="muted" style="margin:6px 0 10px">Pair a remote machine by generating a one-time code, download the matching agent script, and run it on the target as a user. Every command requests on-device consent.</p>' +
         '<button class="btn primary" onclick="newRemoteSession()">&#43; Generate Pairing Code</button> ' +
         '<button class="btn" onclick="openChat()">&#128172; Live Chat</button> ' +
-        '<button class="btn" onclick="openChatVoice()">&#127908; Voice Assist</button>' +
+        '<button class="btn" onclick="openChatVoice()">&#127908; Voice Assist</button> ' +
+        '<button class="btn" style="float:right" onclick="toggleHowTo()">&#128218; How-To Guide</button>' +
+      '</div>' +
+      '<div class="wb-card" id="howtoCard" style="grid-column:1/-1;display:none">' +
+        '<div class="wb-h">How-To Guide — Pairing a Remote PC</div>' +
+        '<ol class="muted" style="margin:8px 0 0 18px;line-height:1.7">' +
+          '<li>Click <b>Generate Pairing Code</b> to create a one-time session code (e.g. <code>IT-4837</code>).</li>' +
+          '<li>From the <b>Agent Scripts</b> panel below, download the PowerShell (Windows) or Bash (Linux/macOS) agent. The code is embedded automatically.</li>' +
+          '<li>Run the file on the remote machine <b>as a regular user</b>. The agent polls the server and shows every proposed command to the local user.</li>' +
+          '<li>Each command only executes after the remote user clicks <b>Allow</b>. The <b>Remote Desktop Control</b> view requires the on-device user to consent to input as well.</li>' +
+          '<li>When finished, use <b>End session</b> to close the pairing. Optionally convert the session to a <b>Ticket</b> for the ticketing queue.</li>' +
+        '</ol>' +
       '</div>' +
       '<div class="wb-card" style="grid-column:1/-1">' +
         '<div class="wb-h">Live Remote Sessions</div>' +
-        '<table class="tbl"><thead><tr><th>Code</th><th>Status</th><th>OS</th><th>Notes</th><th>Last Seen</th><th>Actions Done</th><th></th></tr></thead>' +
-        '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No active remote sessions. Generate a code to start.</td></tr>') + '</tbody>' +
+        '<table class="tbl"><thead><tr><th>Code</th><th>Status</th><th>OS</th><th>Notes</th><th>State</th><th>Last Seen</th><th>Actions</th><th></th></tr></thead>' +
+        '<tbody>' + (rows || '<tr><td colspan="8" class="muted">No active remote sessions. Generate a code to start.</td></tr>') + '</tbody>' +
         '</table>' +
       '</div>' +
       '<div class="wb-card" style="grid-column:1/-1">' +
@@ -11091,6 +11181,89 @@ async function renderRemoteTab(){
         '<div id="remoteIdleHint" class="muted">No code selected yet.</div>' +
       '</div>' +
     '</div>';
+}
+
+function toggleHowTo(){
+  const c = document.getElementById('howtoCard');
+  if (c) c.style.display = (c.style.display === 'none' || !c.style.display) ? 'block' : 'none';
+}
+
+async function queueRemotePack(name){
+  const code = currentRemoteCode();
+  if (!code){ toast('Generate a session code first', true); return; }
+  const packs = {
+    'Network': ['ipconfig /all 2>/dev/null || ifconfig', 'route print 2>/dev/null || ip route', 'ping -c 4 8.8.8.8', 'tracert 8.8.8.8', 'getmac 2>/dev/null', 'echo done'],
+    'Storage': ['df -h', 'fdisk -l 2>/dev/null | head -40', 'dmesg | grep -iE "error|fail" | tail -20', 'smartctl -a /dev/sda 2>/dev/null || echo "smartmontools not present"', 'echo done'],
+    'Performance': ['top -b -n 1 | head -20', 'free -m', 'vmstat 1 3', 'sar 2>/dev/null || echo "sysstat not present"', 'echo done'],
+    'Security': ['whoami', 'net user 2>/dev/null || echo "not Windows"', 'ethtool -S eth0 2>/dev/null | head -30 || netstat -e', 'ps aux | grep -iE "ssh|rdp|telnet|vnc" | grep -v grep', 'echo done']
+  };
+  const cmds = packs[name] || [];
+  const body = JSON.stringify({ session: code, title: (name + ' Quick Diagnostic Pack'), commands: cmds });
+  const r = await fetch('/api/remote/task', { method:'POST', headers:{'Content-Type':'application/json'}, body });
+  const d = await r.json();
+  if (d && d.ok){ toast((name+' pack queued for consent')); openRemote(code); }
+  else toast('Could not queue: ' + (d && d.error || 'unknown'), true);
+}
+
+async function copyRemotePortal(code){
+  const r = await fetch('/api/remote/status');
+  const d = await r.json();
+  const s = d && d.sessions ? d.sessions.find(x => x.code === code) : null;
+  const url = location.origin + '/#/remote/' + encodeURIComponent(code);
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('Portal link copied: '+url);
+  } catch(e){
+    toast('Portal link: '+url);
+  }
+}
+
+async function remoteToTicket(code){
+  if (!code){ toast('No session code', true); return; }
+  let notes = '';
+  let tasksText = '';
+  let assigned = '';
+  try {
+    const r = await fetch('/api/remote/status');
+    const d = await r.json();
+    const s = d && d.sessions ? d.sessions.find(x => x.code === code) : null;
+    if (s){
+      notes = s.notes || '';
+      assigned = s.assigned_to || '';
+      tasksText = (s.tasks || []).map(function(t){
+        return '['+(t.status||'')+'] ' + (t.title || 'Task') + '\n' + (t.result || '');
+      }).join('\n\n');
+    }
+  } catch(e){}
+  const symptom = 'Remote diagnostic session '+code+(assigned?' (assigned to '+assigned+')':'');
+  const body = JSON.stringify({
+    tree_id: 'remote-' + code,
+    symptom: symptom,
+    notes: notes ? 'Session notes: ' + notes : 'Imported from remote session ' + code,
+    source: 'remote',
+    operator: '',
+    audit_trail: tasksText ? ['Converted from remote session ' + code, tasksText] : ['Converted from remote session ' + code]
+  });
+  try {
+    const r = await fetch('/api/tickets', { method:'POST', headers:{'Content-Type':'application/json'}, body });
+    const t = await r.json();
+    if (t && t.id){ toast('Ticket '+t.id+' created'); renderRemoteTab(); }
+    else toast('Ticket create failed: ' + (t.error || 'unknown'), true);
+  } catch(e){ toast('Ticket create failed', true); }
+}
+
+async function saveRemoteNotes(){
+  const code = currentRemoteCode();
+  if (!code){ toast('Generate a session code first', true); return; }
+  const el = document.getElementById('remoteNotesInput');
+  const val = el ? el.value : '';
+  window._remoteNotes = val;
+  try {
+    const r = await fetch('/api/remote/session/'+encodeURIComponent(code), { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ notes: val }) });
+    const d = await r.json();
+    if (d && d.ok) toast('Session notes saved');
+    else toast('Save failed: ' + (d && d.error || 'unknown'), true);
+  } catch(e){ toast('Server unreachable', true); }
 }
 
 function currentRemoteCode(){ return (window._remoteCode||''); }
@@ -11112,6 +11285,16 @@ async function renderRemoteIdle(){
   const hint = document.getElementById('remoteIdleHint');
   if (!hint) return;
   const url = location.origin;
+  const packs = [
+    ['Network', '&#127760; Network', 'route, ping, tracert'],
+    ['Storage', '&#128190; Storage', 'disk space + SMART'],
+    ['Performance', '&#9889; Performance', 'CPU / memory / load'],
+    ['Security', '&#128737; Security', 'ports, users, processes']
+  ];
+  const packBtns = packs.map(function(p){
+    return '<button class="btn mini" title="'+p[2]+'" onclick="queueRemotePack(\''+p[0]+'\')">'+p[1]+'</button>';
+  }).join(' ');
+  const noteVal = (window._remoteNotes !== undefined ? window._remoteNotes : '');
   hint.innerHTML =
     '<div class="muted" style="margin:8px 0">Selected code: <b>'+esc(code)+'</b></div>' +
     '<div class="muted">Download the agent (server will embed this code):</div>' +
@@ -11121,8 +11304,19 @@ async function renderRemoteIdle(){
     '</div>' +
     '<div class="muted">Run the downloaded file on the remote machine as a regular user. It will echo:</div>' +
     '<pre class="muted" style="background:var(--wb-ink2);padding:6px 8px;border-radius:6px;font-size:.72rem">powerShell -ExecutionPolicy Bypass -File it-troubleshooter-agent.ps1\n      bash it-troubleshooter-agent.sh</pre>' +
-    '<button class="btn mini" onclick="queueRemoteCheck()">Run a quick health check</button> ' +
-    '<button class="btn mini" onclick="queueRemoteCustom()">Run custom command</button>';
+    '<div style="margin-top:10px">' +
+      '<button class="btn mini" onclick="queueRemoteCheck()">Run a quick health check</button> ' +
+      '<button class="btn mini" onclick="queueRemoteCustom()">Run custom command</button> ' +
+      '<button class="btn mini" onclick="copyRemotePortal(\''+escJs(code)+'\')">Copy portal link</button> ' +
+      '<button class="btn mini" onclick="remoteToTicket(\''+escJs(code)+'\')">Convert to ticket</button>' +
+    '</div>' +
+    '<div class="wb-h" style="margin-top:14px;font-size:.8rem">Quick Diagnostic Packs</div>' +
+    '<div style="margin:6px 0">'+packBtns+'</div>' +
+    '<div style="margin-top:12px">' +
+      '<label class="muted" style="display:block;font-size:.74rem;margin-bottom:4px">Live session notes (shown with the session, saved to the server):</label>' +
+      '<textarea id="remoteNotesInput" class="muted" style="width:100%;background:var(--wb-ink2);border:1px solid var(--wb-border,#273149);border-radius:8px;padding:8px;font-size:.76rem;min-height:58px" placeholder="Purpose, site, asset tag, next steps...">'+noteVal+'</textarea>' +
+      '<button class="btn mini" style="margin-top:6px" onclick="saveRemoteNotes()">Save notes</button>' +
+    '</div>';
   if (window._remoteNotes !== undefined){ hint.innerHTML += '<button class="btn mini" style="float:right" onclick="endRemote(\''+escJs(code)+'\')">End session</button>'; }
 }
 
@@ -11161,6 +11355,13 @@ async function openRemote(code){
   const body = JSON.stringify({ session: code, title: 'Live session', commands: [] });
   await fetch('/api/remote/task', { method:'POST', headers:{'Content-Type':'application/json'}, body }).catch(()=>{});
   window._remoteCode = code;
+  try {
+    const r = await fetch('/api/remote/status');
+    const d = await r.json();
+    const s = d && d.sessions ? d.sessions.find(x => x.code === code) : null;
+    if (s) window._remoteNotes = s.notes || '';
+  } catch(e){}
+  const sessNotes = (window._remoteNotes !== undefined ? window._remoteNotes : '').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   app.innerHTML =
     '<div class="wb-card" style="grid-column:1/-1">' +
       '<div class="wb-h"><span class="dot" style="background:var(--wb-violet)"></span>Remote Session <b>'+esc(code)+'</b>' +
@@ -11175,11 +11376,25 @@ async function openRemote(code){
       '</div>' +
       '<div class="wb-card">' +
         '<div class="wb-h">Session Log</div>' +
-        '<div id="remoteLog" class="muted" style="white-space:pre-wrap;font-family:monospace;font-size:.74rem;background:var(--wb-ink2);padding:10px;border-radius:8px;min-height:200px;max-height:320px;overflow:auto"></div>' +
+        '<div id="remoteLog" class="muted" style="white-space:pre-wrap;font-family:monospace;font-size:.74rem;background:var(--wb-ink2);padding:10px;border-radius:8px;min-height:140px;max-height:200px;overflow:auto"></div>' +
         '<div style="margin-top:10px">' +
           '<button class="btn mini" onclick="queueRemoteCheck()">Health Check</button> ' +
           '<button class="btn mini" onclick="queueRemoteCustom()">Custom Command</button> ' +
           '<div id="rdcFiles" class="muted" style="margin-top:10px;font-size:.74rem"></div>' +
+        '</div>' +
+        '<div class="wb-h" style="margin-top:12px;font-size:.8rem">Quick Diagnostic Packs</div>' +
+        '<div style="margin:6px 0">' +
+          '<button class="btn mini" title="route, ping, tracert" onclick="queueRemotePack(\'Network\')">&#127760; Network</button> ' +
+          '<button class="btn mini" title="disk space + SMART" onclick="queueRemotePack(\'Storage\')">&#128190; Storage</button> ' +
+          '<button class="btn mini" title="CPU / memory / load" onclick="queueRemotePack(\'Performance\')">&#9889; Performance</button> ' +
+          '<button class="btn mini" title="ports, users, processes" onclick="queueRemotePack(\'Security\')">&#128737; Security</button>' +
+        '</div>' +
+        '<label class="muted" style="display:block;font-size:.74rem;margin:8px 0 4px">Live session notes:</label>' +
+        '<textarea id="remoteNotesInput" class="muted" style="width:100%;background:var(--wb-ink2);border:1px solid var(--wb-border,#273149);border-radius:8px;padding:8px;font-size:.76rem;min-height:50px" placeholder="Purpose, site, asset tag, next steps...">'+sessNotes+'</textarea>' +
+        '<div style="margin-top:6px">' +
+          '<button class="btn mini" onclick="saveRemoteNotes()">Save notes</button> ' +
+          '<button class="btn mini" onclick="copyRemotePortal(\''+escJs(code)+'\')">Copy portal link</button> ' +
+          '<button class="btn mini" onclick="remoteToTicket(\''+escJs(code)+'\')">Convert to ticket</button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -11699,6 +11914,29 @@ function techHeader(){
     : {};
 }
 
+// Which technician modal is currently shown ('auth' | 'registry' | 'form' |
+// 'edit' | ''). Used so the shared Esc handler and backdrop click know how to
+// dismiss the right modal and restore the prior view.
+let techModalKind = '';
+
+// closeTechModals dismisses whatever technician modal is open and returns to a
+// sensible view: the add/edit form returns to the registry (its Launchpad), the
+// rest return to the NOC triage screen. Safe to call when nothing is open.
+function closeTechModals(){
+  const kind = techModalKind;
+  techModalKind = '';
+  if (kind === 'form' || kind === 'edit'){ openTechRegistry(); return; }
+  showTab('triage');
+}
+
+function closeTechAuthModal(){ techModalKind = ''; showTab('triage'); }
+
+function closeTechRegistry(){ techModalKind = ''; showTab('triage'); }
+
+function closeAddTechModal(){ techModalKind = ''; openTechRegistry(); }
+
+function isTechModalOpen(){ return techModalKind !== ''; }
+
 async function loadTechList(){
   try {
     const r = await fetch('/api/technicians');
@@ -11708,16 +11946,19 @@ async function loadTechList(){
 }
 
 function openTechAuth(){
+  techModalKind = 'auth';
   document.getElementById('app').innerHTML =
-    '<div class="overlay"><div class="modal"><h3>&#129489;&#8205;&#128187; Technician Sign In</h3>' +
+    '<div class="overlay" onclick="if(event.target===this)closeTechAuthModal()">' +
+    '<div class="modal"><h3>&#129489;&#8205;&#128187; Technician Sign In ' +
+    '<button type="button" class="btn-reset" onclick="closeTechAuthModal()" style="float:right;padding:2px 8px" title="Close sign-in">&#10006;</button></h3>' +
     '<p class="muted">Enter your badge number and PIN to start (or resume) your technician shift for job attribution.</p>' +
     '<input class="pincode" id="tech-badge-input" placeholder="Badge (e.g. T-0001)" autocomplete="off" style="width:100%;box-sizing:border-box">' +
     '<input type="password" class="pincode" id="tech-pin-input" maxlength="8" placeholder="PIN ••••" style="width:100%;box-sizing:border-box;margin-top:8px">' +
     '<div id="tech-auth-msg" class="muted"></div>' +
-    '<button class="btn-next" onclick="doTechAuth()">Sign In / Start Shift</button>' +
-    (techAuthed ? '<button class="btn-reset" onclick="doTechSignOut()">Sign Out</button>' : '') +
-    '<button class="btn-reset" onclick="openTechRegistry()">Manage Technicians (admin)</button>' +
-    '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button></div></div>';
+    '<button type="button" class="btn-next" onclick="doTechAuth()">Sign In / Start Shift</button>' +
+    (techAuthed ? '<button type="button" class="btn-reset" onclick="doTechSignOut()">Sign Out</button>' : '') +
+    '<button type="button" class="btn-reset" onclick="openTechRegistry()">Manage Technicians (admin)</button>' +
+    '<button type="button" class="btn-reset" onclick="closeTechAuthModal()">Cancel</button></div></div>';
 }
 
 async function doTechAuth(){
@@ -11763,12 +12004,15 @@ async function openTechRegistry(){
     '<td><button class="btn mini" onclick="editTechForm(\''+escJs(t.id)+'\')">Edit</button> ' +
     '<button class="btn mini danger" onclick="deleteTech(\''+escJs(t.id)+'\')">Delete</button></td></tr>').join('');
   const tot = techList.reduce((a,t) => a + (t.on_shift?1:0), 0);
+  techModalKind = 'registry';
   document.getElementById('app').innerHTML =
-    '<div class="overlay"><div class="modal" style="max-width:860px;width:92%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry</h3>' +
+    '<div class="overlay" onclick="if(event.target===this)closeTechRegistry()">' +
+    '<div class="modal" style="max-width:860px;width:92%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry ' +
+    '<button type="button" class="btn-reset" onclick="closeTechRegistry()" style="float:right;padding:2px 8px" title="Close registry">&#10006;</button></h3>' +
     '<p class="muted">'+techList.length+' registered · '+tot+' on shift. Adding/editing requires the admin PIN.</p>' +
-    '<button class="btn-next" onclick="newTechForm()">&#43; Add Technician</button> ' +
-    '<button class="btn" onclick="openTechAuth()">Sign In</button> ' +
-    '<button class="btn-reset" onclick="showTab(\'triage\')">Close</button>' +
+    '<button type="button" class="btn-next" onclick="newTechForm()">&#43; Add Technician</button> ' +
+    '<button type="button" class="btn" onclick="openTechAuth()">Sign In</button> ' +
+    '<button type="button" class="btn-reset" onclick="closeTechRegistry()">Close</button>' +
     '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Name</th><th>Role</th><th>Status</th><th>Shift</th><th>Jobs</th><th></th></tr></thead>' +
     '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No technicians registered yet.</td></tr>') + '</tbody></table>' +
     '</div></div>';
@@ -11776,7 +12020,10 @@ async function openTechRegistry(){
 
 function techFormHTML(t){
   t = t || { id:'', name:'', badge:'', role:'tech', email:'', skills:[], active:true };
-  return '<div class="overlay"><div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+'</h3>' +
+  techModalKind = t.id ? 'edit' : 'form';
+  return '<div class="overlay" onclick="if(event.target===this)closeAddTechModal()">' +
+    '<div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+' ' +
+    '<button type="button" class="btn-reset" onclick="closeAddTechModal()" style="float:right;padding:2px 8px" title="Close">&#10006;</button></h3>' +
     '<input class="pincode" id="tf-name" placeholder="Full name" value="'+escJs(t.name||'')+'" style="width:100%;box-sizing:border-box">' +
     '<input class="pincode" id="tf-badge" placeholder="Badge (T-0001)" value="'+escJs(t.badge||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
     '<input class="pincode" id="tf-email" placeholder="Email" value="'+escJs(t.email||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
@@ -11785,8 +12032,8 @@ function techFormHTML(t){
     '<input type="password" class="pincode" id="tf-pin" maxlength="8" placeholder="PIN (leave blank to keep)" style="width:100%;box-sizing:border-box;margin-top:8px">' +
     '<label style="margin-top:8px;display:block"><input type="checkbox" id="tf-active" '+(t.active?'checked':'')+'> Active</label>' +
     '<div id="tf-msg" class="muted"></div>' +
-    '<button class="btn-next" onclick="saveTechForm(\''+escJs(t.id||'')+'\')">Save</button> ' +
-    '<button class="btn-reset" onclick="openTechRegistry()">Cancel</button></div></div>';
+    '<button type="button" class="btn-next" onclick="saveTechForm(\''+escJs(t.id||'')+'\')">Save</button> ' +
+    '<button type="button" class="btn-reset" onclick="closeAddTechModal()">Cancel</button></div></div>';
 }
 
 function newTechForm(){ ensureAdmin(function(){ document.getElementById('app').innerHTML = techFormHTML(null); }); }
@@ -12184,15 +12431,38 @@ func main() {
 
 	http.HandleFunc("/api/remote/session", handleRemoteSession(rs))
 	http.HandleFunc("/api/remote/session/", func(w http.ResponseWriter, r *http.Request) {
-		// DELETE /api/remote/session/{code} ends a session
-		if r.Method != http.MethodDelete {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
 		code := strings.TrimPrefix(r.URL.Path, "/api/remote/session/")
-		rs.end(code)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "code": code})
+		switch r.Method {
+		case http.MethodDelete:
+			// DELETE /api/remote/session/{code} ends a session
+			rs.end(code)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "code": code})
+		case http.MethodPatch:
+			// PATCH /api/remote/session/{code} updates the live session notes
+			if !requireAdmin(w, r) {
+				return
+			}
+			var body struct {
+				Notes string `json:"notes"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+				http.Error(w, "invalid JSON", http.StatusBadRequest)
+				return
+			}
+			if !rs.setNotes(code, body.Notes) {
+				http.Error(w, "session not found", http.StatusNotFound)
+				return
+			}
+			actor := currentTechName(techs, techIDFromRequest(r))
+			if actor == "" {
+				actor = "operator"
+			}
+			audit.add(auditEntry{Action: "remote_notes", Actor: actor, Target: code, Detail: "updated live session notes"})
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "code": code, "notes": body.Notes})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
 	})
 	http.HandleFunc("/api/remote/task", handleRemoteTask(rs))
 	http.HandleFunc("/api/remote/checkin", handleRemoteCheckin(rs))

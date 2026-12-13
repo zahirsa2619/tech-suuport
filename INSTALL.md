@@ -1,4 +1,4 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v29.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v30.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
 
@@ -194,9 +194,10 @@ Liveness probe returning 200 with JSON status; exempt from the client-token guar
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/remote/session` | Create a one-time session → `{"code": "...", "public_url": "..."}`; the body may carry an optional `name`. |
+| POST | `/api/remote/session` | Create a one-time session → `{"code": "...", "public_url": "..."}`; the body may carry an optional `notes`. |
 | GET | `/api/remote/session` | List all sessions. |
 | DELETE | `/api/remote/session/{code}` | End a session (server‑side `rs.end`). |
+| PATCH | `/api/remote/session/{code}` | (v30.0) Update live session notes: `{"notes": "..."}`; recorded as a `remote_notes` audit event. |
 | POST | `/api/remote/task` | Queue commands against a session: `{"session": "<code>", "title": "...", "commands": ["cmd1", ...]}`. Empty command lists are rejected. |
 | GET | `/api/remote/checkin?code=` | Agent heartbeat; returns session validity and stats. |
 | GET | `/api/remote/poll?code=` | Agent fetches the next queued command `{"command_id": "...", "command": "..."}`. |
