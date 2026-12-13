@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v32.0"
+const APP_VERSION = "v32.1"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -6310,7 +6310,7 @@ func round2(x float64) float64 {
 }
 
 const htmlUI = `<!DOCTYPE html>
-<html lang="en" data-template="midnight-noc">
+<html lang="en" data-template="daylight-clean">
 <head>
 <meta charset="UTF-8">
 <title>Offline IT Troubleshooter (CompTIA Tech+)</title>
@@ -7256,7 +7256,7 @@ const htmlUI = `<!DOCTYPE html>
   html[data-template="compact-ops"] { color-scheme: dark; }
   html[data-template="high-contrast"] { color-scheme: dark; }
 
-  body.v32 { --shell-h: 58px; --side-w: 236px; --side-w-collapsed: 64px; --side-bg:#0b1120; --side-fg:#cbd5e1; --side-mut:#64748b; --side-active-bg:rgba(37,99,235,.16); --side-active-fg:#38bdf8; }
+  body.v32 { --shell-h: 58px; --side-w: 248px; --side-w-collapsed: 64px; --side-bg:#0b1120; --side-fg:#cbd5e1; --side-mut:#64748b; --side-active-bg:rgba(37,99,235,.16); --side-active-fg:#38bdf8; }
 
   /* ---- daylight-clean (default) ---- */
   html[data-template="daylight-clean"] { --tp-canvas:#f4f7fb; --tp-card:#ffffff; --tp-accent:#2563eb; --tp-accent2:#0ea5e9; --tp-fg:#0f172a; --tp-mut:#64748b; --tp-ok:#16a34a; --tp-warn:#d97706; --tp-bad:#dc2626; --tp-radius:12px; --tp-border:#e2e8f0; --tp-track:#e2e8f0; --tp-ring:#c7d2fe; }
@@ -7294,24 +7294,33 @@ const htmlUI = `<!DOCTYPE html>
   body.nav-collapsed #sidebar .si { justify-content:center; padding:9px; }
   body.nav-collapsed #sidebar .si .sp { display:none; }
 
-  /* Main content offset by sidebar */
-  #sidebar ~ .container, body.v32 .appbar ~ .container { margin-left:var(--side-w); }
-  body.nav-collapsed #sidebar ~ .container { margin-left:var(--side-w-collapsed); }
-  @media (max-width: 900px) { #sidebar { transform:translateX(-105%); width:var(--side-w); } #sidebar.open { transform:translateX(0); } #sidebar ~ .container, body.nav-collapsed #sidebar ~ .container { margin-left:0; } }
+  /* Main content + top bar offset by sidebar so the fixed left rail never
+     overlaps or clips the brand header or the left edge of the content cards */
+  body.v32 .appbar, body.v32 #sidebar ~ .container { margin-left:var(--side-w); }
+  body.v32.nav-collapsed .appbar, body.v32.nav-collapsed #sidebar ~ .container { margin-left:var(--side-w-collapsed); }
+  @media (max-width: 900px) {
+    #sidebar { transform:translateX(-105%); width:var(--side-w); }
+    #sidebar.open { transform:translateX(0); }
+    body.v32 .appbar, body.v32 #sidebar ~ .container, body.v32.nav-collapsed .appbar, body.v32.nav-collapsed #sidebar ~ .container { margin-left:0; }
+  }
   #nav-overlay { position:fixed; inset:0; background:rgba(2,6,23,.55); z-index:149; display:none; }
   #nav-overlay.open { display:block; }
   @media (min-width: 901px) { #nav-overlay { display:none !important; } }
 
   /* ---- Streamlined top bar ---- */
-  body.v32 .appbar { height:var(--shell-h); padding:0 14px; gap:8px; flex-wrap:nowrap; }
+  body.v32 .appbar { height:var(--shell-h); padding:0 16px 0 12px; gap:8px; flex-wrap:nowrap; }
   body.v32 .appbar .brand { white-space:nowrap; }
-  body.v32 .appbar .brand .brand-hamb { display:none; width:36px; height:36px; border-radius:8px; justify-content:center; align-items:center; cursor:pointer; color:var(--tp-fg); }
+  body.v32 .appbar .brand .brand-hamb { display:flex; width:36px; height:36px; border-radius:8px; justify-content:center; align-items:center; cursor:pointer; color:var(--tp-fg); }
   body.v32 .appbar .brand .brand-hamb:hover { background:rgba(148,163,184,.12); }
   body.v32 .appbar .appbar-tabs { display:none; }
   body.v32 .appbar .spacer { flex:1; }
   body.v32 .appbar .pill, body.v32 .appbar button, body.v32 .appbar .ico-btn { font-size:.82rem; }
-  body.v32 .ai-badge { display:none; }
-  @media (max-width: 900px) { body.v32 .appbar .brand .brand-hamb { display:flex; } body.v32 .appbar .pal-btn-label, body.v32 .appbar .kbd { display:none; } body.v32 #ai-badge { display:inline; } }
+  body.v32 .appbar .search-clip { flex:0 1 auto; width:min(360px, 34vw); justify-content:flex-start; background:color-mix(in srgb, var(--tp-card) 88%, var(--tp-fg)); border-radius:24px; padding:8px 14px; color:var(--tp-fg); }
+  body.v32 .appbar .search-clip .icon { opacity:.55; }
+  body.v32 .appbar .search-clip .kbd { margin-left:auto; opacity:.5; font-size:.7rem; border:1px solid currentColor; border-radius:5px; padding:1px 6px; }
+  .appbar .tpl-dot { width:10px; height:10px; border-radius:50%; background:var(--tp-accent); flex:none; }
+  body.v32 .ai-badge { display:none !important; }
+  @media (max-width: 900px) { body.v32 .appbar .brand .brand-hamb { display:flex; } body.v32 .appbar .pal-btn-label, body.v32 .appbar .kbd { display:none; } body.v32 .appbar .search-clip { width:auto; padding:8px 10px; } }
 
   /* Repoint opaque legacy card/panel vars to template so modals & drawers theme */
   html[data-template] { --glass:var(--tp-card); --glass-blur:16px; --noc-panel:var(--tp-card); --noc-panel2:color-mix(in srgb, var(--tp-card) 92%, var(--tp-fg)); --noc-border:var(--tp-border); --noc-text:var(--tp-fg); --noc-muted:var(--tp-mut); --noc-cyan:var(--tp-accent2); }
@@ -7348,36 +7357,31 @@ const htmlUI = `<!DOCTYPE html>
  <body>
 <div class="appbar">
    <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard">
-     <div class="brand-hamb" onclick="event.stopPropagation();toggleNav()" title="Menu">
+     <div class="brand-hamb" onclick="event.stopPropagation();toggleNav()" title="Toggle sidebar">
        <svg class="icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
      </div>
      <div class="logo">IT</div><span id="appbar-main-txt">NOC Console</span><span class="ver-pill" title="Release version">APP_VERSION</span>
    </div>
    <span class="spacer"></span>
-   <span id="ai-badge" class="ai-badge">AI Matcher: checking…</span>
-   <button class="pill" onclick="navigate(['themes'])" id="btn-template" title="UI templates — pick a theme (Daylight / Midnight NOC / Compact / High contrast)">
-     <svg class="icon" viewBox="0 0 24 24"><circle cx="13" cy="12" r="8"/><path d="M13 4a8 8 0 0 1 0 16z"/></svg>
-     <span id="template-label">Midnight</span>
+   <button class="search-clip" onclick="openPalette()" title="Search playbooks, jobs &amp; pages (Ctrl+K)">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+      <span class="pal-btn-label">Search playbooks…</span> <span class="kbd">Ctrl K</span>
+   </button>
+   <span class="spacer"></span>
+   <button class="pill" onclick="navigate(['themes'])" id="btn-template" title="UI templates — active template (Daylight / Midnight NOC / Compact / High contrast)">
+      <svg class="icon" viewBox="0 0 24 24"><circle cx="13" cy="12" r="8"/><path d="M13 4a8 8 0 0 1 0 16z"/></svg>
+      <span id="template-label">Daylight</span>
    </button>
    <button class="ico-btn" id="btn-theme" onclick="toggleTheme()" title="Toggle Daylight / Midnight theme">
-     <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
-     <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+      <svg class="icon" id="theme-icon-sun" style="display:none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+      <svg class="icon" id="theme-icon-moon" style="display:none" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
    </button>
-   <button onclick="openPalette()" title="Command palette">
-     <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M15 9l-3 6M9 9h.01M15 15h.01"/></svg>
-     <span class="pal-btn-label">Search</span> <span class="kbd">Ctrl K</span>
-   </button>
-   <button class="pill" onclick="openBrandingModal()" title="Custom branding settings">
-     <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="6" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="12" cy="18" r="2.5"/></svg>
-     Branding
-   </button>
-  <button class="pill" id="btn-tech" onclick="openTechAuth()" title="Sign in / technician registry &amp; shift">
+  <button class="pill" id="btn-tech" onclick="openTechAuth()" title="Active technician / sign in">
       <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M4 20c0-3.3 3.6-5.5 8-5.5s8 2.2 8 5.5"/></svg>
       <span id="tech-badge-label">Sign In</span>
   </button>
-  <button class="pill" onclick="location.hash='#/audit'" title="Audit &amp; reconciliation dashboard">
-      <svg class="icon" viewBox="0 0 24 24"><path d="M3 3v18h18M8 15l4-4 3 3 5-6"/></svg>
-      Audit
+  <button class="ico-btn" onclick="downloadWindowsExe()" title="Download IT_Troubleshooter_Portable.exe">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"/></svg>
   </button>
  </div>
  <div id="nav-overlay" onclick="toggleNav()"></div>
@@ -7394,14 +7398,11 @@ const htmlUI = `<!DOCTYPE html>
    </div>
  </div>
 <div class="container">
-   <div class="toolbar">
-     <span class="label">Operator</span>
-     <select id="op-select" class="op-select" onchange="setOperator(this.value)"></select>
-<button class="btn-small btn-ghost" onclick="promptOperator()">Edit name</button>
+<div class="toolbar">
+      <span class="label">Operator</span>
+      <select id="op-select" class="op-select" onchange="setOperator(this.value)"></select>
+ <button class="btn-small btn-ghost" onclick="promptOperator()">Edit name</button>
       <span class="spacer"></span>
-      <button class="btn-small btn-ghost" onclick="openImportRunbooks()">&#128229; Import Runbooks</button>
-      <button class="btn-small btn-ghost" onclick="openBookExporter()">&#128218; Export Printable Book</button>
-       <button class="btn-small btn-ghost" onclick="downloadWindowsExe()" title="Download IT_Troubleshooter_Portable.exe">&#128187; Download Windows .exe</button>
     </div>
 
    <div id="app"></div>
@@ -11423,8 +11424,8 @@ showTab('wallboard');
   ];
   window.UI_TEMPLATES = UI_TEMPLATES;
   const TEMPLATE_LABEL = { 'daylight-clean':'Daylight', 'midnight-noc':'Midnight', 'compact-ops':'Compact', 'high-contrast':'Contrast' };
-  let curTemplate = 'midnight-noc';
-  try { curTemplate = localStorage.getItem('its_ui_template') || 'midnight-noc'; } catch(e){}
+  let curTemplate = 'daylight-clean';
+  try { curTemplate = localStorage.getItem('its_ui_template') || 'daylight-clean'; } catch(e){}
   function applyTemplate(id){
     if (id === 'daylight-clean' && theme !== 'light') window.toggleTheme();
     document.documentElement.setAttribute('data-template', id);

@@ -5,15 +5,17 @@ import (
 	"testing"
 )
 
-// v32.0 shipped a light-first UI redesign: a collapsible left navigation
-// sidebar, an extensible UI Templates studio at #/themes, and a dependency-free
-// pure-SVG chart kit. These tests assert the required markers exist in the
+// v32.1 polished the v32.0 light-first UI redesign: a collapsible left
+// navigation sidebar, an extensible UI Templates studio at #/themes, and a
+// dependency-free pure-SVG chart kit, with Daylight Clean promoted to the
+// first-load default template and the fixed left rail no longer clipping the
+// top bar or content. These tests assert the required markers exist in the
 // embedded htmlUI and that the version bump landed, without touching the live
 // DOM or any store state.
 
 func TestVersionV32(t *testing.T) {
-	if APP_VERSION != "v32.0" {
-		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v32.0")
+	if APP_VERSION != "v32.1" {
+		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v32.1")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {
 		t.Errorf("htmlUI must keep the APP_VERSION placeholder for serve-time substitution")
@@ -38,7 +40,7 @@ func TestHTMLUIV32Templates(t *testing.T) {
 		"const UI_TEMPLATES",
 		"its_ui_template",
 		`setAttribute('data-template'`,
-		`data-template="midnight-noc"`,
+		`data-template="daylight-clean"`,
 		"--tp-canvas",
 		"--tp-accent",
 		"--tp-radius",

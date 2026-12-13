@@ -1,6 +1,11 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v32.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v32.1)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
+
+> **v32.1 release highlights**
+> * **Daylight Clean is now the default template** on first load, with a streamlined top bar (always-visible hamburger, a single **Search playbooks…** pill, and the **Download Windows .exe** action in the top-right; redundant toolbar buttons removed).
+> * **Fixed left-rail clipping** — the fixed sidebar no longer overlaps the brand header or content cards in desktop or collapsed modes.
+> * **Initial load respects the URL hash** — `#/catalog` opens and highlights the **Playbook Triage Grid**; `#/wallboard` / empty hash opens and highlights the **NOC Wallboard**.
 
 > **v32.0 release highlights**
 > * **Light-First UI redesign** — the header tab strip is replaced by a new **collapsible Left Navigation Sidebar** (hamburger mobile drawer included), organized into OPERATIONS / SUPPORT & FIELD / DIAGNOSTICS & TOOLS / REPORTS & ADMIN with live count badges.
