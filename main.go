@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v30.1"
+const APP_VERSION = "v30.2"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -6678,6 +6678,13 @@ const htmlUI = `<!DOCTYPE html>
   .imodal-actions .btn-small { margin:0; }
   .imodal-box .err { color:#f87171; font-size:.82rem; margin-top:8px; min-height:1em; }
 
+  /* v30.2: persistent modal layer for technician modals / PIN gate. Rendered
+     above #app as a fixed overlay so open/close are O(1) display toggles that
+     never rebuild or re-render the background page. */
+  #modal-layer { position:fixed; inset:0; background:rgba(2,6,23,0.7); display:none;
+    align-items:center; justify-content:center; z-index:300; padding:16px; }
+  #modal-layer.open { display:flex; }
+
   /* ==================== v12.0 NOC Bento Wallboard ==================== */
   :root, .wb-theme {
     --wb-bg:#0d1127; --wb-card:#161c3a; --wb-radius:12px; --wb-gap:14px;
@@ -7115,7 +7122,7 @@ function showTab(tab) {
     const el = document.getElementById('tab-'+t);
     if (el) el.classList.toggle('active', t === tab);
   });
-  if (tab === 'wallboard') renderWallboard();
+  if (tab === 'wallboard' || tab === 'triage') renderWallboard();
   else if (tab === 'catalog') renderHome('');
   else if (tab === 'probe') renderProbeTab();
   else if (tab === 'history') renderHistory('');
@@ -9080,16 +9087,27 @@ function saveGeneratedTree() {
 }
 
 /* ---------------- ADMIN PIN GATE (TREE EDITOR) ---------------- */
+// The admin PIN gate renders into the shared #modal-layer (openModalLayer) so it
+// is an O(1) display toggle that never rebuilds or re-renders the background
+// page, exactly like the other v30.2 technician/registry layers.
 function ensureAdmin(cb) {
   if (adminUnlocked) { cb(); return; }
-  document.getElementById('app').innerHTML =
-    '<div class="overlay"><div class="modal"><h3>&#128274; Admin Access Required</h3>' +
-    '<p class="muted">The Tree Editor and databank writes are admin-only.</p>' +
-    '<input type="password" class="pincode" id="pin-input" maxlength="8" placeholder="••••" autofocus>' +
-    '<div id="pin-msg" class="muted"></div>' +
-    '<button class="btn-next" onclick="submitPin(pinCallback)">Unlock</button>' +
-    '<button type="button" data-close-modal class="btn-reset" onclick="showTab(\'triage\')">Cancel</button></div></div>';
   window.pinCallback = cb;
+  openModalLayer(
+    '<div class="modal"><h3>&#128274; Admin Access Required</h3>' +
+    '<p class="muted">The Tree Editor and databank writes are admin-only.</p>' +
+    '<input type="password" class="pincode" id="pin-input" maxlength="8" placeholder="••••">' +
+    '<div id="pin-msg" class="muted"></div>' +
+    '<button class="btn-next" onclick="submitPin(window.pinCallback)">Unlock</button>' +
+    '<button type="button" data-close-modal class="btn-reset" onclick="dismissAdminGate()">Cancel</button></div>',
+    dismissAdminGate
+  );
+  var p = document.getElementById('pin-input');
+  if (p) { p.focus(); }
+}
+function dismissAdminGate(){
+  window.pinCallback = null;
+  closeModalLayer();
 }
 async function submitPin(cb) {
   const el = document.getElementById('pin-input');
@@ -9102,6 +9120,8 @@ async function submitPin(cb) {
     adminUnlocked = true;
     adminPINValue = pin;
     toast('Admin unlocked.');
+    window.pinCallback = null;
+    closeModalLayer();
     if (cb) cb();
     else showTab('editor');
   } else {
@@ -10729,6 +10749,16 @@ function closeAllModals(onlyIfBackdrop) {
     if (typeof closeTechModals === 'function') { closeTechModals(); closed = true; }
   }
 
+  /* Persistent #modal-layer: technician auth / registry / add-edit and the admin
+     PIN gate all live here. Any open layer is hidden as an O(1) display toggle
+     (and the admin gate releases its pending callback). */
+  var ml = document.getElementById('modal-layer');
+  if (ml && ml.classList && ml.classList.contains('open')) {
+    if (typeof closeModalLayer === 'function') { closeModalLayer(); }
+    if (window.pinCallback) { window.pinCallback = null; }
+    closed = true;
+  }
+
   /* Reassign / elevate overlay restores the caller view it replaced. */
   if (document.getElementById('nrm-tech') || document.getElementById('rr-tech')) {
     if (typeof reopenCaller === 'function') { reopenCaller(); closed = true; }
@@ -10755,7 +10785,8 @@ function closeAllModals(onlyIfBackdrop) {
   var jd = document.getElementById('jobs-drawer');
   if (jd && jd.classList && jd.classList.contains('open')) { jd.classList.remove('open'); }
 
-  /* Dropping an admin PIN gate should release its pending callback. */
+  /* Dropping an admin PIN gate should release its pending callback (the layer
+     block above already clears it; this is a defensive fallback). */
   if (window.pinCallback) { window.pinCallback = null; }
 
   return closed;
@@ -11995,20 +12026,49 @@ function techHeader(){
 // 'edit' | ''). Used so the shared Esc handler and backdrop click know how to
 // dismiss the right modal and restore the prior view.
 let techModalKind = '';
+let modalLayerEl = null;
 
-// closeTechModals dismisses whatever technician modal is open and returns to a
-// sensible view: the add/edit form returns to the registry (its Launchpad), the
-// rest return to the NOC triage screen. Safe to call when nothing is open.
+/* v30.2: Technician modals are rendered into a dedicated fixed layer that sits
+   above #app, so open/close are O(1) display toggles that never rebuild or
+   re-render the background page (wallboard/catalog stay intact underneath). */
+function getModalLayer(){
+  if (modalLayerEl && document.body.contains(modalLayerEl)) return modalLayerEl;
+  modalLayerEl = document.getElementById('modal-layer');
+  if (!modalLayerEl){
+    modalLayerEl = document.createElement('div');
+    modalLayerEl.id = 'modal-layer';
+    document.body.appendChild(modalLayerEl);
+  }
+  return modalLayerEl;
+}
+
+function openModalLayer(html, onBackdrop){
+  const el = getModalLayer();
+  el.onclick = function(ev){ if (ev.target === el){ (onBackdrop || closeModalLayer).call(null); } };
+  el.innerHTML = html;
+  el.classList.add('open');
+  return el;
+}
+
+function closeModalLayer(){
+  const el = getModalLayer();
+  el.classList.remove('open');
+  return el;
+}
+
+// closeTechModals dismisses whatever technician modal is open. The add/edit form
+// returns to the registry (its Launchpad); everything else just hides the O(1)
+// modal layer without touching the background page. Safe when nothing is open.
 function closeTechModals(){
   const kind = techModalKind;
   techModalKind = '';
   if (kind === 'form' || kind === 'edit'){ openTechRegistry(); return; }
-  showTab('triage');
+  closeModalLayer();
 }
 
-function closeTechAuthModal(){ techModalKind = ''; showTab('triage'); }
+function closeTechAuthModal(){ techModalKind = ''; closeModalLayer(); }
 
-function closeTechRegistry(){ techModalKind = ''; showTab('triage'); }
+function closeTechRegistry(){ techModalKind = ''; closeModalLayer(); }
 
 function closeAddTechModal(){ techModalKind = ''; openTechRegistry(); }
 
@@ -12024,8 +12084,7 @@ async function loadTechList(){
 
 function openTechAuth(){
   techModalKind = 'auth';
-  document.getElementById('app').innerHTML =
-    '<div class="overlay" onclick="if(event.target===this)closeTechAuthModal()">' +
+  openModalLayer(
     '<div class="modal"><h3>&#129489;&#8205;&#128187; Technician Sign In ' +
     '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeTechAuthModal()" style="float:right;padding:2px 8px" title="Close sign-in">&#10006;</button></h3>' +
     '<p class="muted">Enter your badge number and PIN to start (or resume) your technician shift for job attribution.</p>' +
@@ -12035,7 +12094,9 @@ function openTechAuth(){
     '<button type="button" class="btn-next" onclick="doTechAuth()">Sign In / Start Shift</button>' +
     (techAuthed ? '<button type="button" class="btn-reset" onclick="doTechSignOut()">Sign Out</button>' : '') +
     '<button type="button" class="btn-reset" onclick="openTechRegistry()">Manage Technicians (admin)</button>' +
-    '<button type="button" data-close-modal class="btn-reset" onclick="closeTechAuthModal()">Cancel</button></div></div>';
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeTechAuthModal()">Cancel</button></div>',
+    closeTechAuthModal
+  );
 }
 
 async function doTechAuth(){
@@ -12058,7 +12119,8 @@ async function doTechAuth(){
   try { localStorage.setItem('its_current_tech', JSON.stringify(currentTech)); } catch(e){}
   refreshTechBadge();
   toast('Welcome, ' + (d.technician.name || '') + '.');
-  showTab('triage');
+  techModalKind = '';
+  closeModalLayer();
 }
 
 async function doTechSignOut(){
@@ -12068,7 +12130,8 @@ async function doTechSignOut(){
   try { localStorage.removeItem('its_current_tech'); } catch(e){}
   refreshTechBadge();
   toast('Signed out.');
-  showTab('triage');
+  techModalKind = '';
+  closeModalLayer();
 }
 
 async function openTechRegistry(){
@@ -12082,8 +12145,7 @@ async function openTechRegistry(){
     '<button class="btn mini danger" onclick="deleteTech(\''+escJs(t.id)+'\')">Delete</button></td></tr>').join('');
   const tot = techList.reduce((a,t) => a + (t.on_shift?1:0), 0);
   techModalKind = 'registry';
-  document.getElementById('app').innerHTML =
-    '<div class="overlay" onclick="if(event.target===this)closeTechRegistry()">' +
+  openModalLayer(
     '<div class="modal" style="max-width:860px;width:92%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry ' +
     '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeTechRegistry()" style="float:right;padding:2px 8px" title="Close registry">&#10006;</button></h3>' +
     '<p class="muted">'+techList.length+' registered · '+tot+' on shift. Adding/editing requires the admin PIN.</p>' +
@@ -12092,14 +12154,15 @@ async function openTechRegistry(){
     '<button type="button" data-close-modal class="btn-reset" onclick="closeTechRegistry()">Close</button>' +
     '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Name</th><th>Role</th><th>Status</th><th>Shift</th><th>Jobs</th><th></th></tr></thead>' +
     '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No technicians registered yet.</td></tr>') + '</tbody></table>' +
-    '</div></div>';
+    '</div>',
+    closeTechRegistry
+  );
 }
 
 function techFormHTML(t){
   t = t || { id:'', name:'', badge:'', role:'tech', email:'', skills:[], active:true };
   techModalKind = t.id ? 'edit' : 'form';
-  return '<div class="overlay" onclick="if(event.target===this)closeAddTechModal()">' +
-    '<div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+' ' +
+  return '<div class="modal" style="max-width:560px;width:92%"><h3>'+(t.id ? 'Edit Technician' : 'Add Technician')+' ' +
     '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeAddTechModal()" style="float:right;padding:2px 8px" title="Close">&#10006;</button></h3>' +
     '<input class="pincode" id="tf-name" placeholder="Full name" value="'+escJs(t.name||'')+'" style="width:100%;box-sizing:border-box">' +
     '<input class="pincode" id="tf-badge" placeholder="Badge (T-0001)" value="'+escJs(t.badge||'')+'" style="width:100%;box-sizing:border-box;margin-top:8px">' +
@@ -12110,15 +12173,15 @@ function techFormHTML(t){
     '<label style="margin-top:8px;display:block"><input type="checkbox" id="tf-active" '+(t.active?'checked':'')+'> Active</label>' +
     '<div id="tf-msg" class="muted"></div>' +
     '<button type="button" class="btn-next" onclick="saveTechForm(\''+escJs(t.id||'')+'\')">Save</button> ' +
-    '<button type="button" data-close-modal class="btn-reset" onclick="closeAddTechModal()">Cancel</button></div></div>';
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeAddTechModal()">Cancel</button></div>';
 }
 
-function newTechForm(){ ensureAdmin(function(){ document.getElementById('app').innerHTML = techFormHTML(null); }); }
+function newTechForm(){ ensureAdmin(function(){ openModalLayer(techFormHTML(null), closeAddTechModal); }); }
 
 function editTechForm(id){
   ensureAdmin(function(){
     const t = techList.find(function(x){ return x.id === id; });
-    document.getElementById('app').innerHTML = techFormHTML(t || { id: id });
+    openModalLayer(techFormHTML(t || { id: id }), closeAddTechModal);
   });
 }
 
@@ -12154,9 +12217,10 @@ async function deleteTech(id){
   openTechRegistry();
 }
 
-// The public Tree Editor admin gate (ensureAdmin) writes its own overlay, so the
-// registry reuses that flow via confirmAdmin when needed. ensureAdmin already
-// sets window.pinCallback; for non-editor admin actions we gate inline here.
+// The public Tree Editor admin gate (ensureAdmin) renders into the shared
+// #modal-layer, so the registry reuses that flow via confirmAdmin when needed.
+// ensureAdmin already sets window.pinCallback; for non-editor admin actions we
+// gate inline here.
 async function confirmAdmin(){
   if (adminUnlocked) return true;
   const adminPIN = await askInput('Enter admin PIN to continue:');
