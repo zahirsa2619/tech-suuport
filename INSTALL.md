@@ -1,6 +1,11 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v32.1)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v33.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
+
+> **v33.0 release highlights**
+> * **Top-left empty block removed** — the off-canvas left sidebar no longer reserves a fixed empty rail at the top-left on load.
+> * **Left sidebar hidden by default** — a full-height drawer that slides in from the left via the appbar **hamburger** and closes via the ✕ toggle or **Esc** key.
+> * **Screen / Display / Graphics troubleshooting pack** — 12 curated playbooks (`SCREEN-001`…`SCREEN-012`) for frozen Windows/Linux/macOS GUIs, black/blank boot, no-signal / dock / DisplayLink, Flicker, `VIDEO_TDR_FAILURE`, DPI blur, RDP/VDI black sessions, backlight, and tearing/artifacts/HDR, plus duplicate frozen-screen playbook cleanup. Databank holds exactly **20,000 playbooks / 152 categories**.
 
 > **v32.1 release highlights**
 > * **Daylight Clean is now the default template** on first load, with a streamlined top bar (always-visible hamburger, a single **Search playbooks…** pill, and the **Download Windows .exe** action in the top-right; redundant toolbar buttons removed).

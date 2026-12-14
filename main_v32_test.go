@@ -9,16 +9,40 @@ import (
 // navigation sidebar, an extensible UI Templates studio at #/themes, and a
 // dependency-free pure-SVG chart kit, with Daylight Clean promoted to the
 // first-load default template and the fixed left rail no longer clipping the
-// top bar or content. These tests assert the required markers exist in the
-// embedded htmlUI and that the version bump landed, without touching the live
-// DOM or any store state.
+// top bar or content.
+//
+// v33.0 makes the left sidebar hidden by default (the appbar hamburger or the
+// Esc key toggles it open), ships the curated Screen/Display/Graphics
+// troubleshooting pack, and removes the top-left empty block the fixed rail
+// used to reserve while collapsed. These tests assert the required markers
+// exist in the embedded htmlUI and that the version bump landed, without
+// touching the live DOM or any store state.
 
 func TestVersionV32(t *testing.T) {
-	if APP_VERSION != "v32.1" {
-		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v32.1")
+	if APP_VERSION != "v33.0" {
+		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v33.0")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {
 		t.Errorf("htmlUI must keep the APP_VERSION placeholder for serve-time substitution")
+	}
+}
+
+// TestHTMLUIV33SidebarHiddenDefault verifies the v33 layout changes: the left
+// sidebar is collapsed by default on first load (nav-collapsed applied at
+// startup) and the top-left reserved empty block is gone (the appbar and the
+// content container no longer reserve space for a fixed rail).
+func TestHTMLUIV33SidebarHiddenDefault(t *testing.T) {
+	for _, marker := range []string{
+		"nav-collapsed",
+		"window.closeNav",
+		"body.classList.add('nav-collapsed')",
+		"body.v32 .appbar",
+		"margin-left:0",
+		`transform:translateX(-105%)`,
+	} {
+		if !strings.Contains(htmlUI, marker) {
+			t.Errorf("htmlUI missing v33 layout marker %q", marker)
+		}
 	}
 }
 

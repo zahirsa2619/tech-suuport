@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v32.1"
+const APP_VERSION = "v33.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -7276,7 +7276,7 @@ const htmlUI = `<!DOCTYPE html>
   html[data-template] body, html[data-template] { --noc-canvas:var(--tp-canvas); --noc-card:var(--tp-card); --noc-accent:var(--tp-accent); --noc-ok:var(--tp-ok); --noc-warn:var(--tp-warn); --noc-bad:var(--tp-bad); --noc-fg:var(--tp-fg); --noc-mut:var(--tp-mut); --wb-bg:var(--tp-canvas); --wb-card:var(--tp-card); --wb-num:var(--tp-fg); --wb-mut:var(--tp-mut); --wb-track:var(--tp-track); --wb-soft:color-mix(in srgb, var(--tp-card) 88%, var(--tp-fg)); --wb-lbl:var(--tp-border); --wb-line:var(--tp-border); --wb-sky:var(--tp-accent2); --wb-mint:var(--tp-ok); --wb-rose:var(--tp-bad); --wb-amber:var(--tp-warn); --wb-violet:var(--tp-accent2); --wb-radius:var(--tp-radius); }
 
   /* ---- Sidebar ---- */
-  #sidebar { position:fixed; top:var(--shell-h); left:0; bottom:0; width:var(--side-w); background:var(--side-bg); border-right:1px solid var(--tp-border); z-index:150; overflow-y:auto; padding:12px 10px 24px; box-sizing:border-box; transition:width .18s ease, transform .18s ease; }
+  #sidebar { position:fixed; top:0; left:0; bottom:0; width:var(--side-w); background:var(--side-bg); border-right:1px solid var(--tp-border); z-index:150; overflow-y:auto; padding:12px 10px 24px; box-sizing:border-box; transition:transform .18s ease; }
   #sidebar .brand-mini { display:none; }
   #sidebar .sg { margin-bottom:16px; }
   #sidebar .sg-t { font-size:0.62rem; font-weight:800; letter-spacing:.12em; text-transform:uppercase; color:var(--side-mut); padding:2px 10px; margin-bottom:4px; }
@@ -7289,23 +7289,14 @@ const htmlUI = `<!DOCTYPE html>
   html[data-template="compact-ops"] #sidebar { --side-bg:#0a0f1e; }
   html[data-template="high-contrast"] #sidebar { --side-bg:#000000; --side-fg:#ffffff; --side-mut:#b6c2d2; }
 
-  body.nav-collapsed #sidebar { width:var(--side-w-collapsed); }
-  body.nav-collapsed #sidebar .sg-t, body.nav-collapsed #sidebar .si span { display:none; }
-  body.nav-collapsed #sidebar .si { justify-content:center; padding:9px; }
-  body.nav-collapsed #sidebar .si .sp { display:none; }
-
-  /* Main content + top bar offset by sidebar so the fixed left rail never
-     overlaps or clips the brand header or the left edge of the content cards */
-  body.v32 .appbar, body.v32 #sidebar ~ .container { margin-left:var(--side-w); }
-  body.v32.nav-collapsed .appbar, body.v32.nav-collapsed #sidebar ~ .container { margin-left:var(--side-w-collapsed); }
-  @media (max-width: 900px) {
-    #sidebar { transform:translateX(-105%); width:var(--side-w); }
-    #sidebar.open { transform:translateX(0); }
-    body.v32 .appbar, body.v32 #sidebar ~ .container, body.v32.nav-collapsed .appbar, body.v32.nav-collapsed #sidebar ~ .container { margin-left:0; }
-  }
-  #nav-overlay { position:fixed; inset:0; background:rgba(2,6,23,.55); z-index:149; display:none; }
+  /* ---- v33 drawer-style sidebar: hidden by default, zero top-left gap ----
+     The sidebar slides in as an overlay drawer over a full-width top bar. It is
+     off-canvas by default (body gets .nav-collapsed at startup), so the appbar
+     and content span edge-to-edge with no empty left gutter. */
+  body.nav-collapsed #sidebar { transform:translateX(-105%); }
+  body.v32 .appbar, body.v32 #sidebar ~ .container { margin-left:0; }
+  #nav-overlay { position:fixed; inset:0; background:rgba(2,6,23,.55); z-index:149; display:none; box-sizing:border-box; }
   #nav-overlay.open { display:block; }
-  @media (min-width: 901px) { #nav-overlay { display:none !important; } }
 
   /* ---- Streamlined top bar ---- */
   body.v32 .appbar { height:var(--shell-h); padding:0 16px 0 12px; gap:8px; flex-wrap:nowrap; }
@@ -7730,19 +7721,22 @@ function buildNavTabs() {
     html += '</div>';
   });
   host.innerHTML = html;
+  /* Any sidebar link closes the drawer after navigation. */
+  host.addEventListener('click', function(ev){
+    if (ev.target.closest && ev.target.closest('.si')) closeNav();
+  });
   const jt = document.getElementById('tab-jobs');
   if (jt) jt.onclick = toggleDrawer;
 }
-window.toggleNav = function(){
+window.toggleNav = function(force){
   const s = document.getElementById('sidebar');
   const ov = document.getElementById('nav-overlay');
   if (!s) return;
-  if (window.innerWidth <= 900){
-    const open = s.classList.toggle('open');
-    if (ov) ov.classList.toggle('open', open);
-  } else {
-    document.body.classList.toggle('nav-collapsed');
-  }
+  const collapsed = document.body.classList.contains('nav-collapsed');
+  const open = (typeof force === 'boolean') ? force : collapsed;
+  document.body.classList.toggle('nav-collapsed', !open);
+  s.classList.toggle('open', open);
+  if (ov) ov.classList.toggle('open', open);
 };
 function tickClock() {
   const el = document.getElementById('foot-clock');
@@ -11439,7 +11433,17 @@ showTab('wallboard');
   }
   window.applyTemplate = applyTemplate;
   try { document.body.classList.add('v32'); } catch(e){}
+  /* Sidebar defaults to hidden (drawer closed): add nav-collapsed at startup so
+     the top bar and content span the full window with no empty left gutter. */
+  try { document.body.classList.add('nav-collapsed'); } catch(e){}
   applyTemplate(curTemplate);
+  window.closeNav = function(){
+    const s = document.getElementById('sidebar');
+    const ov = document.getElementById('nav-overlay');
+    if (s && s.classList.contains('open')) s.classList.remove('open');
+    document.body.classList.add('nav-collapsed');
+    if (ov) ov.classList.remove('open');
+  };
   window.toggleNav = window.toggleNav || function(){};
 
   /* ---- SVG chart helper widgets (pure DOM, tested via presence + node syntax) ---- */
@@ -11841,6 +11845,8 @@ showTab('wallboard');
     if (e.key === 'Escape'){
       // Technician modals (auth / registry / add / edit) get Esc close priority.
       if (typeof isTechModalOpen === 'function' && isTechModalOpen() && typeof closeTechModals === 'function'){ closeTechModals(); return; }
+      // Sidebar drawer closes on Esc (desktop + mobile).
+      if (typeof closeNav === 'function') closeNav();
       if (typeof closeCheatSheet === 'function') closeCheatSheet();
       if (palOverlay && palOverlay.style.display === 'flex') closePalette();
       if (drawer && drawer.classList.contains('open')) closeDrawer();
