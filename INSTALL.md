@@ -1,6 +1,11 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v33.2)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v34.0)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
+
+> **v34.0 release highlights**
+> * **Symptom-First Master Diagnostic Trees** — 12 new curated `SYMPTOM-001`…`SYMPTOM-012` deep root-cause isolation playbooks driven by what the user reports (no display, frozen, dim, flicker, undetected dock, won't turn on, boot loop, slow & loud, no internet, no sound, printer offline, app crashing). Each is a branching step-by-step diagnostic flow (e.g. SYMPTOM-001 walks power/standby LED → flashlight backlight test → monitor input → blind Win+P projection → BIOS/POST → Safe Mode/GPU reset). Databank grows to exactly **20,012 playbooks / 152 categories**.
+> * **Smart Symptom Synonym Expansion** — searching "no display" matches "black screen / blank screen / no signal / monitor off / screen nothing"; "frozen" matches "hang / unresponsive / stuck / not responding"; "no internet" matches "offline / dns / wifi", and more. With a `?q=` query active, curated `SYMPTOM-*` master triage trees are ranked to the **top of search results** so the step-by-step flow appears at position #1.
+> * **Live server search in Ctrl+K** — the Command Palette now issues a **200ms-debounced, AbortController-protected** search of `GET /api/databank?q=…&page=1` so typing "no display" immediately lists the Master Symptom Tree and top matching playbooks from the full 20,012-playbook server databank. Everything remains **zero external Go dependencies**.
 
 > **v33.2 release highlights**
 > * **Screen / Display & Graphics pack expanded to 40 playbooks** — extends the pack from 12 to 40 (`SCREEN-001`…`SCREEN-040`). `SCREEN-013…SCREEN-040` spans LCD panel bleed vs external-GPU isolation, vertical/horizontal colored lines & eDP/LVDS ribbon checks, dead/stuck pixels & OLED/IPS image retention, touchscreen digitizer ghost touches & HID calibration, stuck lid magnetic Hall sensor, Thunderbolt 3/4 & USB4 daisy-chain dropouts, KVM EDID loss on channel switch, Miracast/AirPlay/Chromecast stutter & HDCP failure, projector HDCP blank/aspect lock, ultrawide bandwidth & DSC caps, DP-to-HDMI adapters, monitor OSD lock & auto-scan loops, USB-C PD brownout flicker, and corrupt/custom EDID override recovery.

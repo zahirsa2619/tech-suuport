@@ -181,8 +181,9 @@ func TestDatabankJSONInvariant(t *testing.T) {
 	if len(all) == 0 {
 		t.Fatal("embedded databank is empty")
 	}
-	// v28 release target: exactly 20,000 playbooks in the bundled databank.
-	const wantPlaybooks = 20000
+	// v34 release target: exactly 20,012 playbooks in the bundled databank
+	// (20,000 v33 baseline + 12 curated Master Symptom-First playbooks).
+	const wantPlaybooks = 20012
 	if len(all) != wantPlaybooks {
 		t.Errorf("embedded databank has %d playbooks, want %d", len(all), wantPlaybooks)
 	}
@@ -190,13 +191,13 @@ func TestDatabankJSONInvariant(t *testing.T) {
 	if wantPages < 2 {
 		t.Fatalf("expected playbook count %d must span multiple pages at PAGE_SIZE=%d", wantPlaybooks, PAGE_SIZE)
 	}
-	// At PAGE_SIZE=60, 20,000 playbooks span exactly 334 pages: 333 full pages
-	// plus a 20-item final page (334*60 - 20,000 = 20 items on the last page).
+	// At PAGE_SIZE=60, 20,012 playbooks span exactly 334 pages: 333 full pages
+	// plus a 32-item final page (334*60 - 20,012 = 28 items on the last page).
 	if wantPages != 334 {
 		t.Errorf("expected %d pages at PAGE_SIZE=%d, want 334", wantPages, PAGE_SIZE)
 	}
-	if PAGE_SIZE == 60 && len(all)%PAGE_SIZE != 20 {
-		t.Errorf("embedded databank page remainder at PAGE_SIZE=60 should be 20, got %d", len(all)%PAGE_SIZE)
+	if PAGE_SIZE == 60 && len(all)%PAGE_SIZE != 32 {
+		t.Errorf("embedded databank page remainder at PAGE_SIZE=60 should be 32, got %d", len(all)%PAGE_SIZE)
 	}
 	ids := make(map[string]struct{}, len(all))
 	categories := make(map[string]struct{})
@@ -226,6 +227,14 @@ func TestDatabankJSONInvariant(t *testing.T) {
 		id := fmt.Sprintf("SCREEN-%03d", i)
 		if _, ok := ids[id]; !ok {
 			t.Errorf("embedded databank is missing curated screen playbook %s", id)
+		}
+	}
+	// The curated v34 Master Symptom-First pack must carry all 12 consecutive
+	// playbooks (SYMPTOM-001..SYMPTOM-012), each a structurally valid tree.
+	for i := 1; i <= 12; i++ {
+		id := fmt.Sprintf("SYMPTOM-%03d", i)
+		if _, ok := ids[id]; !ok {
+			t.Errorf("embedded databank is missing curated symptom playbook %s", id)
 		}
 	}
 }

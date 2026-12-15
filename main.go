@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v33.2"
+const APP_VERSION = "v34.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -2521,27 +2521,112 @@ func filterDatabank(trees []Tree, r *http.Request) []Tree {
 		if os != "" && !strings.Contains(strings.ToLower(t.OSFamily), os) {
 			continue
 		}
-		if q != "" && !treeMatches(t, q) {
-			continue
+		if q != "" {
+			if !treeMatches(t, q) {
+				continue
+			}
 		}
 		if bookmarkSet != nil && !bookmarkSet[t.ID] {
 			continue
 		}
 		keep = append(keep, t)
 	}
-	return keep
+	if q == "" {
+		return keep
+	}
+	// With a free-text query active, rank any curated Master Symptom-First trees
+	// (SYMPTOM-*) to the front so the technician immediately sees the
+	// step-by-step diagnostic flow at position #1. Exact-id matches already came
+	// through treeMatches (an id is matched literally); the ranking then bubbles
+	// the symptom master trees ahead of ordinary results while preserving the
+	// relative order of everything else.
+	return rankMasterTrees(keep)
+}
+
+// rankMasterTrees moves curated Master Symptom-First trees (id prefix
+// "SYMPTOM-") ahead of ordinary matches whenever a free-text query is active,
+// while keeping the relative order of the rest. This surfaces the diagnostic
+// triage flow at position #1 of the search results.
+func rankMasterTrees(keep []Tree) []Tree {
+	var sym []Tree
+	var rest []Tree
+	for _, t := range keep {
+		if strings.HasPrefix(t.ID, "SYMPTOM-") {
+			sym = append(sym, t)
+		} else {
+			rest = append(rest, t)
+		}
+	}
+	if len(sym) == 0 {
+		return keep
+	}
+	out := make([]Tree, 0, len(keep))
+	out = append(out, sym...)
+	out = append(out, rest...)
+	return out
+}
+
+// symptomSynonyms maps a whole lower-cased symptom phrase the user might type
+// to the equivalent phrasings used across the databank. Zero-dependency synonym
+// expansion lets treeMatches(built-in) continue matching when the databank
+// phrases the same failure differently. Keys are folded queries (?q= is lower
+// cased before use); values are the literal synonyms(s) to look for.
+var symptomSynonyms = map[string][]string{
+	"no display":      {"black screen", "blank screen", "no signal", "monitor off", "screen nothing", "no picture"},
+	"black screen":    {"no display", "blank screen", "no signal", "screen nothing"},
+	"blank screen":    {"no display", "black screen", "no signal", "monitor off"},
+	"no signal":       {"no display", "black screen", "blank screen", "monitor off"},
+	"frozen":          {"hang", "unresponsive", "stuck", "not responding", "freeze"},
+	"frozen screen":   {"hang", "unresponsive", "stuck", "not responding", "screen frozen", "desktop frozen"},
+	"hang":            {"frozen", "unresponsive", "stuck", "not responding"},
+	"unresponsive":    {"frozen", "hang", "stuck", "not responding"},
+	"stuck":           {"frozen", "hang", "unresponsive", "not responding"},
+	"not responding":  {"frozen", "hang", "unresponsive", "stuck"},
+	"no internet":     {"offline", "dns", "wifi", "no connectivity", "internet not working"},
+	"internet not":    {"offline", "dns", "wifi"},
+	"offline":         {"no internet", "internet not working"},
+	"dim screen":      {"screen too dim", "dark screen", "low brightness", "screen dark"},
+	"screen too dim":  {"dim screen", "dark screen", "low brightness"},
+	"screen dark":     {"dim screen", "screen too dim", "low brightness"},
+	"no sound":        {"audio not working", "no audio", "sound not working", "speakers no sound"},
+	"no audio":        {"no sound", "audio not working", "sound not working"},
+	"audio":           {"sound"},
+	"monitor off":     {"no display", "black screen", "no signal"},
+	"printer offline": {"printer not printing", "no print", "stuck in queue"},
+	"app crash":       {"application crashing", "app not opening", "won't open"},
+	"not booting":     {"wont boot", "boot loop", "stuck on boot", "spinning dots"},
+	"boot loop":       {"not booting", "wont boot", "stuck on boot"},
 }
 
 // treeMatches reports whether any searchable field of a tree contains the
-// lower-cased needle q.
+// lower-cased needle q, OR any of q's symptom synonyms. Searching by the
+// symptom a user reports ("no display") automatically also matches its
+// synonyms ("black screen", "blank screen", "no signal", "monitor off",
+// "screen nothing") so a technician finds the right master triage tree without
+// knowing the hidden root-cause phrasing.
 func treeMatches(t Tree, q string) bool {
 	fields := []string{t.Symptom, t.Category, t.ID, t.Severity,
 		t.SupportLevel, t.OSFamily, strings.Join(t.Keywords, " "),
 		strings.Join(t.Tags, " "), strings.Join(t.Commands, " "),
 		t.ExpectedOutput}
+	// Literal substring match against any field.
 	for _, f := range fields {
 		if strings.Contains(strings.ToLower(f), q) {
 			return true
+		}
+	}
+	// Synonym expansion: if the whole lower-cased query appears as a key, match
+	// any field that contains one of the key's synonyms. Whole-phrase lookup on
+	// the folded query keeps false positives low while making common symptom
+	// language interchangeable.
+	if syn, ok := symptomSynonyms[q]; ok {
+		for _, f := range fields {
+			fl := strings.ToLower(f)
+			for _, s := range syn {
+				if strings.Contains(fl, s) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -11658,9 +11743,67 @@ showTab('wallboard');
       databank.slice(0, 40).forEach(t => palItems.push(palRow('tree', t.symptom, t.id + ' · ' + (t.category||''), function(){ startTree(t.id); })));
     }
   }
+  // Live server search for the Ctrl+K palette. Typing a symptom ("no display")
+  // issues a 200ms-debounced fetch against the full 20,012-playbook server
+  // databank (with Master Symptom-First trees ranked first), aborting any stale
+  // in-flight request so a slower older reply cannot clobber a newer one.
+  let palSearchTimer = null;
+  let palSearchSeq = 0;
+  let palAbort = null;
+  function paletteServerSearch(q){
+    if (palAbort) palAbort.abort();
+    const ac = new AbortController();
+    palAbort = ac;
+    const gen = ++palSearchSeq;
+    fetch('/api/databank?q=' + encodeURIComponent(q) + '&page=1', { signal: ac.signal })
+      .then(function(r){ return r.json().then(function(data){ return { data:data, total:parseInt(r.headers.get('X-Total-Count')||'0',10) }; }); })
+      .then(function(res){
+        if (gen !== palSearchSeq) return;             // a newer keystroke superseded this reply
+        const arr = Array.isArray(res.data) ? res.data : [];
+        arr.forEach(function(t){ mergeTreeIntoDatabank(t); }); // allow startTree(id) to resolve server-only trees
+        // rebuild only the tree bucket from the server results, keeping pages/jobs
+        palItems = palItems.filter(function(it){ return it.kind !== 'tree'; });
+        arr.slice(0, 40).forEach(function(t){
+          palItems.push(palRow('tree', t.symptom, t.id + ' · ' + (t.category||''), function(){ startTree(t.id); }));
+        });
+        palIndex = 0;
+        if (palRes) palRes.setAttribute('data-live', String(arr.length));
+        renderPalette();
+      })
+      .catch(function(){ /* stale abort or network error: keep the local palette */ });
+  }
+  // Ensures a tree returned by the live search is in the client databank so the
+  // session engine can start it even though the default home grid only loaded a
+  // subset of the 20,012-playbook bank.
+  function mergeTreeIntoDatabank(t){
+    if (!t || !t.id) return;
+    if (typeof databank !== 'undefined') {
+      if (!databank.some(function(x){ return x.id === t.id; })) databank.push(t);
+    } else { databank = [t]; }
+  }
+  function paletteInputHandler(){
+    const q = (palInput.value||'').toLowerCase().trim();
+    clearTimeout(palSearchTimer);
+    if (!q){
+      palSearchSeq++;                       // cancel pending fetch
+      if (palAbort) palAbort.abort();
+      buildPaletteItems();                  // fall back to the local top-40
+      renderPalette();
+      return;
+    }
+    // Debounce server search by 200ms to avoid a round trip per keystroke.
+    palSearchTimer = setTimeout(function(){ paletteServerSearch(q); }, 200);
+    // Let the local filter narrow current items immediately for snappier UX.
+    renderPalette();
+  }
+  function paletteItemRows(){
+    const q = (palInput.value||'').toLowerCase().trim();
+    const items = palItems.filter(it => !q || (it.label+' '+it.sub).toLowerCase().indexOf(q) >= 0);
+    return items;
+  }
   function renderPalette(){
     const q = (palInput.value||'').toLowerCase().trim();
-    let items = palItems.filter(it => !q || (it.label+' '+it.sub).toLowerCase().indexOf(q) >= 0);
+    let items = paletteItemRows();
     if (palIndex >= items.length) palIndex = 0;
     if (items.length===0){ palRes.innerHTML = '<div class="pi muted">No matches.</div>'; return; }
     palRes.innerHTML = items.slice(0,50).map((it,i)=>{
@@ -11677,12 +11820,12 @@ showTab('wallboard');
   }
   window.palPick = function(i){
     const q = (palInput.value||'').toLowerCase().trim();
-    const items = palItems.filter(it => !q || (it.label+' '+it.sub).toLowerCase().indexOf(q) >= 0);
+    const items = paletteItemRows();
     if (items[i]){ clearOverlays(); items[i].action(); }
   };
-  if (palInput) palInput.addEventListener('input', renderPalette);
+  if (palInput) palInput.addEventListener('input', paletteInputHandler);
   if (palInput) palInput.addEventListener('keydown', function(e){
-    const q=(palInput.value||'').toLowerCase().trim(); const items = palItems.filter(it => !q||(it.label+' '+it.sub).toLowerCase().indexOf(q)>=0);
+    const q=(palInput.value||'').toLowerCase().trim(); const items = paletteItemRows();
     if (e.key==='ArrowDown'){ e.preventDefault(); palIndex=(palIndex+1)%Math.max(1,items.length); renderPalette(); }
     else if (e.key==='ArrowUp'){ e.preventDefault(); palIndex=(palIndex-1+items.length)%Math.max(1,items.length); renderPalette(); }
     else if (e.key==='Enter'){ palPick(palIndex); }

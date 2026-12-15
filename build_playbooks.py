@@ -27,7 +27,7 @@ import sys
 
 SRC = "databank.json"
 GZ = "databank.json.gz"
-TARGET_COUNT = 20000
+TARGET_COUNT = 20012
 
 # Rich, plausible IT symptom phrasings kept generic enough to apply across
 # domains. The source tree's own keywords/category enrich each symptom.
@@ -460,6 +460,572 @@ def _screen_tree(cat, symptom, osfam, level, keywords, intake, branches,
         "expected_output": branches[0]["fix_exp"],
         "tags": keywords + ["screen", "display", "v33"],
     }
+
+
+def _symptom_tree(id, cat, symptom, osfam, level, keywords, intake, steps,
+                  severity="P2-High", tags_extra=None):
+    """Build a deep Master Symptom-First diagnostic tree (SYMPTOM-xxx).
+
+    The tree is an 8+ node isolation flow driven by the symptom the *user*
+    reports: each step is a question ("Is cause X indicated?") whose 'yes'
+    branch applies the matching fix plus its diagnostics, while 'no' walks on to
+    the next isolation step. A verify gate closes the loop ("did the fix clear
+    the symptom?") so an unresolved case escalates rather than looping
+    forever, matching the CompTIA Tech+ verification discipline.
+
+    steps = list of dicts, one per isolation step, each with:
+      prompt, instruction      -> question text shown for that cause
+      fix, fix_cmds, fix_exp   -> remediation + node commands/outcome
+    A fixed zig-zag skeleton keeps every node reachable from N1 and all
+    pointers within the node set (structural validity per validateTree).
+    """
+    m = len(steps)
+
+    def qkey(i):
+        return "N%d" % (i + 1)
+
+    def fkey(i):
+        return "F%d" % (i + 1)
+
+    def stepno(i):
+        return "Step %d: Isolate & Test Root Cause" % (i + 1)
+
+    nodes = {}
+    for i, s in enumerate(steps):
+        is_last = (i == m - 1)
+        nodes[qkey(i)] = {
+            "step": stepno(i),
+            "prompt": s["prompt"],
+            "instruction": s["instruction"],
+            "yes": fkey(i),
+            "no": ("ESC" if is_last else qkey(i + 1)),
+        }
+        nodes[fkey(i)] = {
+            "step": "Step %d: Plan & Implement" % (i + 1),
+            "action": s["fix"],
+            "next": "V1",
+            "commands": s["fix_cmds"],
+            "expected_output": s["fix_exp"],
+        }
+    nodes["V1"] = {
+        "step": "Verify & Prevent",
+        "prompt": "Did applying the fix clear the reported symptom and stay stable during a short soak test?",
+        "instruction": "If the symptom recurred, the root cause is elsewhere - walk the remaining isolation steps or escalate.",
+        "yes": "DONE",
+        "no": "ESC",
+    }
+    nodes["ESC"] = {
+        "step": "Escalate",
+        "action": "Symptom persists beyond the guided isolation path - escalate to the owning team with the diagnostics gathered.",
+        "next": "DONE",
+        "commands": steps[0]["fix_cmds"],
+    }
+    nodes["DONE"] = {
+        "step": "Document Findings",
+        "action": "Resolved and documented; root cause isolated and a preventive check scheduled.",
+        "is_end": True,
+    }
+    return {
+        "id": id,
+        "category": cat,
+        "symptom": symptom,
+        "severity": severity,
+        "support_level": level,
+        "os_family": osfam,
+        "keywords": keywords,
+        "step1_intake": intake,
+        "start_node": "N1",
+        "nodes": nodes,
+        "commands": steps[0]["fix_cmds"],
+        "expected_output": steps[0]["fix_exp"],
+        "tags": keywords + (tags_extra or ["symptom", "master-triage", "v34"]),
+    }
+
+
+def _symptom_playbooks():
+    """The 12 curated v34 Master Symptom-First diagnostic playbooks.
+
+    Technicians search by what the user reports (no display, frozen, dim,
+    flicker, no internet, no sound, printer offline, app crashing, ...), not by
+    the hidden root cause. Each of these is a deep, branching, step-by-step
+    root-cause isolation tree that surfaces at the top of search results so the
+    tech immediately sees the diagnostic flow.
+    """
+    return [
+        # SYMPTOM-001: No Display / Black Screen / Monitor Shows Nothing
+        _symptom_tree(
+            "SYMPTOM-001",
+            "Windows 11/10 Enterprise Desktops",
+            "No Display / Black Screen / Monitor Shows Nothing",
+            "Windows", "L1-Helpdesk",
+            ["no display", "black screen", "blank screen", "no signal",
+             "monitor off", "screen nothing", "no picture"],
+            ["Confirm exactly what the user sees: a totally dark monitor, an 'no signal' OSD, or a post-logo black screen.",
+             "Note what happened right before (sleep, update, cable moved, reboot) and whether the PC fans/board LEDs are on.",
+             "Check if this is the laptop's own panel, a dock, or an external monitor."],
+            [
+                {"prompt": "Does the PC show signs of life (fans spin, keyboard CapsLock toggles its LED) while the monitor stays dark?",
+                 "instruction": "A dark monitor on a live PC points to the display path, not the board. Compare the PC's power LED / CapsLock behaviour against the monitor's own power LED.",
+                 "fix": "Confirm both the PC and monitor are truly powered, reseat the cable at both ends, and turn the monitor back on via its physical button.",
+                 "fix_cmds": ["Get-PnpDevice -Class Display | fl", "powercfg /devicequery monitor"],
+                 "fix_exp": "Both devices enumerate and the monitor's OSD/splash appears when powered."},
+                {"prompt": "Shine a flashlight at an angle against the screen - can you faintly see the desktop/logo behind the glass?",
+                 "instruction": "A faint image behind a dark backlight means the panel is receiving a signal but the backlight is dead - a panel/backlight fault, not a video-output fault.",
+                 "fix": "If the ghosted image shows, the backlight or its inverter/EDP ribbon has failed; cycle the panel brightness and test with an external monitor to confirm.",
+                 "fix_cmds": ["Get-PnpDevice -Class Monitor | fl"],
+                 "fix_exp": "External monitor shows an image, isolating the fault to the built-in panel backlight."},
+                {"prompt": "Does the monitor show its own OSD/source menu ('HDMI1 / DP / USB-C') and is the correct input selected?",
+                 "instruction": "A working OSD with no signal usually means the active input or cable is wrong, not dead panel hardware.",
+                 "fix": "Cycle the monitor input to HDMI1/DP/USB-C and swap to a known-good cable, then try a different physical port on the PC.",
+                 "fix_cmds": ["Get-WinEvent -LogName System -Source Display -MaxEvents 20"],
+                 "fix_exp": "The selected input shows the OS desktop after the swap."},
+                {"prompt": "Blind-projection: press Win+P, then Down, then Enter - does the desktop appear on an external display or toggle modes?",
+                 "instruction": "Using blind Win+P toggles between PC/Extend/Duplicate; if clicking around the change restores a picture, the graphic output path is fine and it is a display-config issue.",
+                 "fix": "Have the user press Win+P then Down/Enter to walk projection modes, confirming the OS is actually rendering to the active output.",
+                 "fix_cmds": ["Get-PnpDevice -Class Display | fl", "Get-ComputerInfo | Select-Object DisplayResolution"],
+                 "fix_exp": "A projection mode change returns the picture to the intended display."},
+                {"prompt": "Boot into BIOS/UEFI - does the OEM logo and BIOS screen appear on the panel?",
+                 "instruction": "A visible BIOS/POST logo with a Windows-only black screen isolates the fault to the OS graphics driver or shell; an absent BIOS screen points to hardware/POST failure.",
+                 "fix": "Tap the board's boot-menu key to enter BIOS; if the logo shows, the GPU/panel/cable are good and the fault is OS-side (driver/shell).",
+                 "fix_cmds": ["bcdedit /enum", "Get-WinEvent -ProviderName Display -MaxEvents 20"],
+                 "fix_exp": "BIOS logo renders; the black-screen fault is confined to the OS/graphics stack."},
+                {"prompt": "Does the screen stay black even in Safe Mode, or after a GPU driver reset (Win+Ctrl+Shift+B)?",
+                 "instruction": "Safe Mode / a driver reset isolates a hardware/GPU fault from a crashed OS graphics driver.",
+                 "fix": "Boot Safe Mode or run Win+Ctrl+Shift+B to reset the display stack; if still black, use DDU to fully remove the GPU driver and reinstall known-good ones, then test the GPU/RAM in another slot if it persists.",
+                 "fix_cmds": ["bcdedit /set safeboot minimal", "DDU (display driver uninstaller)"],
+                 "fix_exp": "Safe Mode renders video or the driver reset returns a picture, isolating the cause for replacement/rollback."},
+            ],
+        ),
+        # SYMPTOM-002: Screen Frozen / Mouse & Keyboard Not Responding
+        _symptom_tree(
+            "SYMPTOM-002",
+            "Windows 11/10 Enterprise Desktops",
+            "Screen Frozen / Mouse & Keyboard Not Responding",
+            "Windows", "L1-Helpdesk",
+            ["screen frozen", "frozen", "hang", "unresponsive", "not responding",
+             "mouse not working", "keyboard not working", "pc stuck"],
+            ["Ask whether the whole desktop is unresponsive or only a single application.",
+             "Note whether the pointer moves but clicks do nothing (UI-hung shell) versus a fully dead system.",
+             "Check for disk I/O pegged at 100%, RAM exhaustion, or thermal throttling in Task Manager."],
+            [
+                {"prompt": "Does pressing CapsLock still toggle its LED (input path alive) while the screen appears frozen?",
+                 "instruction": "A living CapsLock LED means the OS is processing keystrokes - a UI/shell hang, not a hard kernel lockup.",
+                 "fix": "With a live input path, try Win+Ctrl+Shift+B to reset the GPU, then open Task Manager with Ctrl+Shift+Esc to find the hung app/process.",
+                 "fix_cmds": ["Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First 8"],
+                 "fix_exp": "The CapsLock LED reflects keystrokes, confirming the OS/GPU stack is partially alive for diagnosis."},
+                {"prompt": "Is only ONE application hung while Explorer and other apps stay usable?",
+                 "instruction": "A single hung app is a process fault, not a system-wide freeze.",
+                 "fix": "End the hung process in Task Manager (Ctrl+Shift+Esc) and reinstall/update the offending application.",
+                 "fix_cmds": ["taskkill /IM app.exe /F"],
+                 "fix_exp": "The hung app ends; desktop and other apps respond normally."},
+                {"prompt": "Is the disk at 100% activity, RAM exhausted, or the CPU thermally throttling?",
+                 "instruction": "Resource exhaustion (disk/RAM/thermal) is a common cause of whole-desktop freezes and intermittent stutter.",
+                 "fix": "Identify the resource hog, close it, free up disk/RAM headroom, and check fan/thermal status.",
+                 "fix_cmds": ["Get-Counter '\\Processor(_Total)\\% Processor Time'", "fsutil usage query C:"],
+                 "fix_exp": "Resource use drops below saturation and the desktop responds again."},
+                {"prompt": "Does the freeze recur within minutes even after a fresh logon or reboot?",
+                 "instruction": "Recurring whole-desktop freezes point to a corrupt shell, driver, or a bad recent update rather than a one-off hang.",
+                 "fix": "Run sfc /scannow and DISM to repair system files, check Event Viewer for the faulting module, and roll back a bad update/driver.",
+                 "fix_cmds": ["sfc /scannow", "DISM /Online /Cleanup-Image /RestoreHealth"],
+                 "fix_exp": "System integrity verifies clean and the recurring freeze stops."},
+                {"prompt": "Is the pointer moving but input dead (UI-hung explorer.exe / dwm.exe), with only a hard reboot recovering it?",
+                 "instruction": "A drawing UI with dead input is a hung desktop shell, not a crashed GPU.",
+                 "fix": "Kill and restart explorer.exe (and dwm.exe) to redraw the desktop without a full reboot, then update/reinstall the GPU driver.",
+                 "fix_cmds": ["taskkill /IM explorer.exe /F", "start explorer.exe"],
+                 "fix_exp": "The shell restarts and desktop input resumes."},
+            ],
+        ),
+        # SYMPTOM-003: Screen Too Dim / Wrong Color / Yellow Tint / Washed Out
+        _symptom_tree(
+            "SYMPTOM-003",
+            "Windows 11/10 Enterprise Desktops",
+            "Screen Too Dim, Wrong Color, Yellow Tint, or Washed Out",
+            "Windows", "L1-Helpdesk",
+            ["screen too dim", "dim screen", "yellow tint", "washed out",
+             "wrong color", "screen dark", "color cast"],
+            ["Ask whether the issue affects the whole display or a single app/window.",
+             "Whether a Windows Night Light / Color Filter / HDR setting was recently toggled.",
+             "Confirm whether the tint appears on this panel only or also on an external monitor (isolates panel vs OS)."],
+            [
+                {"prompt": "Is the monitor's on-screen menu (OSD) brightness low, or is an Eco sensor / auto-brightness feature active?",
+                 "instruction": "Monitor-level dimness is a hardware/OSD setting, isolated away from the OS.",
+                 "fix": "Raise brightness in the monitor OSD, disable the ambient light sensor / Eco preset, and reset to a standard profile.",
+                 "fix_cmds": ["Get-PnpDevice -Class Monitor | fl"],
+                 "fix_exp": "The OSD brightness/Eco reset returns an acceptable luminance."},
+                {"prompt": "Is Windows Night Light (warm/yellow) turned on, or are Color Filters / High Contrast enabled?",
+                 "instruction": "Windows display-effects tint the whole screen at the OS layer with the same panel/hardware unaffected.",
+                 "fix": "Disable Night Light (blue-light filter), turn off Color Filters (Win+Ctrl+C), and check Display > HDR / color profile.",
+                 "fix_cmds": ["Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store' | Out-Null"],
+                 "fix_exp": "Night Light off and standard color profile restore neutral whites."},
+                {"prompt": "Is the tint/colour issue also present on a known-good external monitor or via a different cable/port?",
+                 "instruction": "A colour shift that follows the cable/port or clears on another panel isolates hardware/config; one that persists everywhere points to the GPU profile or panel.",
+                 "fix": "Swap cable/port, reset the ICC colour profile, and confirm the colour format (RGB vs YCbCr) in the GPU settings.",
+                 "fix_cmds": ["Get-ICM registry profiles", "DISM /Online /Get-FeatureInfo"],
+                 "fix_exp": "A known-good panel shows correct colours, isolating the fault to the original panel or its profile."},
+                {"prompt": "Does the screen look washed out rather than dim - as if contrast/colour vibrance dropped suddenly?",
+                 "instruction": "Washed-out appearance often trails a driver, HDR, or colour-depth change rather than a backlight issue.",
+                 "fix": "Disable HDR, restore the default SDR profile, reset the GPU colour settings, and update/roll back the display driver.",
+                 "fix_cmds": ["Get-WinEvent -ProviderName Display -MaxEvents 20"],
+                 "fix_exp": "Colours return to expected contrast/saturation across the desktop."},
+                {"prompt": "Has the dim/tint persisted across reboots, external monitors, and OS settings resets?",
+                 "instruction": "A fault that resists all OS/monitor resets on the same panel flags a hardware backlight or panel defect.",
+                 "fix": "Confirm it on a second display; if isolated to the panel, schedule a backlight/panel hardware repair or device replacement.",
+                 "fix_cmds": ["wmic path win32_VideoController get name,status"],
+                 "fix_exp": "Diagnostics isolate a panel-only defect for hardware dispatch."},
+            ],
+        ),
+        # SYMPTOM-004: Screen Flickering / Flashing / Lines / Visual Glitches
+        _symptom_tree(
+            "SYMPTOM-004",
+            "Windows 11/10 Enterprise Desktops",
+            "Screen Flickering, Flashing, Lines, or Visual Glitches",
+            "Windows", "L2-SysAdmin",
+            ["screen flicker", "flickering", "flashing", "lines", "visual glitches",
+             "artifacts", "screen tearing", "display lines"],
+            ["Ask whether the flicker appears in the BIOS/boot phase or only inside Windows (isolates hardware vs driver).",
+             "Note whether the glitches follow UI redraws, high GPU load, a specific refresh rate, or a cable movement.",
+             "Confirm the cable, port, resolution, and refresh rate currently in use."],
+            [
+                {"prompt": "Does the flicker/artifacts also appear in the BIOS/UEFI or boot-logo screen before Windows loads?",
+                 "instruction": "Flicker present before the OS loads pins the fault to hardware (GPU/VRAM/ribbon), not the Windows driver.",
+                 "fix": "Test in the BIOS boot screen; if artefacts persist, reseat/reslot the GPU, check the panel ribbon, and prepare a hardware dispatch.",
+                 "fix_cmds": ["wmic path win32_VideoController get name,status"],
+                 "fix_exp": "BIOS-screen testing isolates hardware versus driver-phase flicker."},
+                {"prompt": "Does the flicker correlate with refresh rate, VRR (G-Sync/FreeSync), or a high-resolution/cable-bandwidth load?",
+                 "instruction": "Refresh/VRR/bandwidth limits cause timing flicker toggling under load, often at 4K/high-Hz or over an underspecced cable.",
+                 "fix": "Lower the refresh rate, disable VRR, reduce resolution, or move to a higher-bandwidth (certified DP/HFMI 2.1) cable.",
+                 "fix_cmds": ["Get-CimInstance win32_VideoController | fl Name,CurrentRefreshRate"],
+                 "fix_exp": "Stable output after adjusting refresh/VRR/bandwidth; flicker no longer toggles."},
+                {"prompt": "Is the flicker present in the Windows desktop even at idle, and does dwwm.exe / dwm.exe spike CPU?",
+                 "instruction": "Persistent desktop flicker with a spinning dwm.exe points to a compositor/GPU-driver software fault.",
+                 "fix": "Restart dwm.exe (via taskkill), update or roll back the GPU driver, and clear a corrupted display driver state.",
+                 "fix_cmds": ["taskkill /IM dwm.exe /F", "psexec -d -i powershell start sleep 2", "start explorer.exe"],
+                 "fix_exp": "dwm.exe restarts and desktop compositing stabilises without artefacts."},
+                {"prompt": "Do the lines/artifacts resemble diagonal or vertical bands that move with the panel (not with window movement)?",
+                 "instruction": "Screen-fixed lines/bands that do not follow windows indicate a panel ribbon or GPU VRAM repair-level fault.",
+                 "fix": "Confirm whether the lines persist in BIOS and on an external monitor; if panel-fixed, triage the display ribbon/panel or GPU VRAM.",
+                 "fix_cmds": ["GPU-Z VRAM read verification"],
+                 "fix_exp": "Isolated to panel/VRAM, the correct hardware repair path is selected."},
+                {"prompt": "After a GPU driver rollback and a clean reinstall (DDU), does the flicker/artefacts still appear inside Windows?",
+                 "instruction": "Driver-independent artefacts on a validated cable/port/refresh strongly point to failing GPU VRAM or the display panel.",
+                 "fix": "Run a display-burn/VRAM test, reseat the GPU/memory, and escalate for hardware replacement if it fails.",
+                 "fix_cmds": ["DDU clean driver reinstall", "MemTest64 / GPU stress test"],
+                 "fix_exp": "Driver-independent artefacts confirm a hardware fault for RMA dispatch."},
+            ],
+        ),
+        # SYMPTOM-005: External Monitor or Docking Station Not Detected
+        _symptom_tree(
+            "SYMPTOM-005",
+            "Windows 11/10 Enterprise Desktops",
+            "External Monitor or Docking Station Not Detected",
+            "Windows", "L2-SysAdmin",
+            ["external monitor", "monitor not detected", "docking station",
+             "dock not working", "usb-c no display", "second monitor", "displayport"],
+            ["Ask whether the external display is undetected entirely or detected but showing 'no signal'.",
+             "Establish whether the port in use is the laptop's native video port or through the dock.",
+             "Note the transport: direct HDMI/DP, USB-C DP Alt-Mode, Thunderbolt 3/4, or DisplayLink (over USB)."],
+            [
+                {"prompt": "Press Win+P / check Display Settings - does the OS detect the second display at all?",
+                 "instruction": "Detected-but-black is a config/cable issue; completely undetected is a transport/EDID problem.",
+                 "fix": "Open Display > Detect, extend/duplicate, and confirm the OS sees the monitor before touching drivers.",
+                 "fix_cmds": ["Get-PnpDevice -Class Monitor | fl"],
+                 "fix_exp": "Display Settings enumerates the external monitor once detected."},
+                {"prompt": "Is the display connected directly to the laptop's native HDMI/DP/USB-C port (not through the dock)?",
+                 "instruction": "A native-port connection that fails isolates the cable/port; one that only fails through the dock isolates the dock.",
+                 "fix": "Test the panel on the laptop's direct video output; if it works there, the dock/dock-cable is the fault boundary.",
+                 "fix_cmds": ["Get-PnpDevice -Class Display | fl"],
+                 "fix_exp": "Direct-port test isolates the dock from the platform video path."},
+                {"prompt": "Is the dock a USB-C DP-Alt-Mode / Thunderbolt / DisplayLink device, and are its drivers loaded?",
+                 "instruction": "Driveless/throttled dock transports (DisplayLink especially) present as undetected external displays until the driver installs.",
+                 "fix": "Install/update the dock vendor driver, confirm USB-C Alt-Mode or Thunderbolt enumeration, and reload DisplayLink if used.",
+                 "fix_cmds": ["Get-PnpDevice -Class Display | fl", "pnputil /enum-devices"],
+                 "fix_exp": "The dock display adapter enumerates and the external panel lights up."},
+                {"prompt": "Does a full power-cycle of the dock (unplug dock & USB-C, reseat cable) recover detection?",
+                 "instruction": "Dock EDID/handshake hangs are usually cleared by a clean power cycle rather than a driver change.",
+                 "fix": "Power-cycle the dock, reseat the cable at both ends, and re-check detection after 30 seconds.",
+                 "fix_cmds": ["Get-PnpDevice -Class Monitor | fl"],
+                 "fix_exp": "Post power-cycle the dock re-handshakes and the display is detected."},
+                {"prompt": "Is the correct input selected on the monitor and is it showing 'no signal' rather than 'no detection'?",
+                 "instruction": "A correctly-detected but no-signal panel usually needs an input cycle or EDID reset rather than a driver fix.",
+                 "fix": "Cycle the monitor input, reset EDID via the OSD, and re-check; if a stale EDID persists, clear the monitor cache/driver record.",
+                 "fix_cmds": ["Get-PnpDevice -Class Monitor | fl"],
+                 "fix_exp": "After an input/EDID reset the panel shows the OS desktop."},
+            ],
+        ),
+        # SYMPTOM-006: Computer Won't Turn On / No Power / Dead PC
+        _symptom_tree(
+            "SYMPTOM-006",
+            "Hardware & Power",
+            "Computer Won't Turn On / No Power / Dead PC",
+            "Windows", "L1-Helpdesk",
+            ["won't turn on", "no power", "dead pc", "computer won't start",
+             "no lights", "no power on", "black and no fan"],
+            ["Establish whether there is zero power (no lights/fans) versus powering on but no display.",
+             "Ask how long ago it last worked and whether any surge/power event watched.",
+             "Verify wall power, surge protector, and any laptop battery/PSU condition."],
+            [
+                {"prompt": "Are the PC fans, board LEDs, and chassis power light entirely dark - is it a total 'no power' state?",
+                 "instruction": "Total dark with no post LED is a power-rail problem (PSU/cable/board), separate from a boot failure.",
+                 "fix": "Verify the wall outlet and surge protector are live, reseat the power cable, and confirm the PSU switch is On.",
+                 "fix_cmds": ["Hardware power-draw test / PSU paper-clip test"],
+                 "fix_exp": "PSU/cable/outlet verified; the board shows standby power after correction."},
+                {"prompt": "On a laptop, is it running purely on dead battery, or is the AC adapter detected by the OS?",
+                 "instruction": "A laptop that only fails off a dead battery is a power-adapter or battery-firmware fault, not a board failure.",
+                 "fix": "Re-seat the AC adapter, check the power brick/LED, and confirm the OS sees charging; calibrate/reseat the battery.",
+                 "fix_cmds": ["powercfg /batteryreport"],
+                 "fix_exp": "The adapter is detected, charging restarts, and the laptop powers on."},
+                {"prompt": "Does power cycle on only after the RAM, GPU, or CMOS are reseated/reset (a no-POST dead state)?",
+                 "instruction": "A machine that stays dead but POSTs after reseat/reseeding points to a loose/absent component rather than a failed PSU.",
+                 "fix": "Power-off, unplug, reseat RAM/GPU, clear CMOS, and try booting on minimal hardware (one stick, iGPU).",
+                 "fix_cmds": ["Minimal-hardware POST test"],
+                 "fix_exp": "Boards briefs/POSTs on reseated minimal hardware, isolating a component fault."},
+                {"prompt": "Does the board emit beep codes or flash diagnostic LEDs (if supported) that identify a unit-less component?",
+                 "instruction": "Vendor beep/LED POST codes name the exact failing subsystem when there is no display.",
+                 "fix": "Read the board's beep/LED code and map it to the manual (memory, GPU, CPU, PSU) to target the repair.",
+                 "fix_cmds": ["Manufacturer POST-code reference"],
+                 "fix_exp": "The beep/LED code isolates the failing subsystem for targeted replacement."},
+                {"prompt": "After confirming the PSU switch, outlet, and internal reseat, does the machine still show zero power?",
+                 "instruction": "Persistent total deadness after validating all upstream power points hard-fails the PSU or mainboard.",
+                 "fix": "Swap a known-good PSU if available; if still dead the mainboard is the fault - schedule hardware dispatch.",
+                 "fix_cmds": ["PSU swap test / board power-rail verify"],
+                 "fix_exp": "A known-good PSU (or board replacement) restores power; dead parts are replaced."},
+            ],
+        ),
+        # SYMPTOM-007: PC Stuck on Boot Logo / Spinning Dots / Automatic Repair Loop
+        _symptom_tree(
+            "SYMPTOM-007",
+            "Windows OS & Boot",
+            "PC Stuck on Boot Logo / Spinning Dots / Automatic Repair Loop",
+            "Windows", "L2-SysAdmin",
+            ["stuck on boot", "spinning dots", "automatic repair", "boot loop",
+             "won't boot", "stuck on logo", "windows boot failing"],
+            ["Ask when the boot hang begins - OEM logo before Windows, or after the Windows logo appears.",
+             "Note whether it restarts repeatedly (Automatic Repair loop) or sticks on one screen indefinitely.",
+             "Confirm any recent update, driver, dual-boot, or disk change before the failure."],
+            [
+                {"prompt": "Does it hang at the OEM/BIOS logo (before Windows) every time - is POST catching a hardware fault?",
+                 "instruction": "A hang pre-Windows is a BIOS/hardware boot fault; a hang after the Windows logo is Windows-level.",
+                 "fix": "Check for beep/LED codes, reseat RAM/storage/GPU, clear CMOS, and drop to the boot menu to run a memory/disk test.",
+                 "fix_cmds": ["Windows Memory Diagnostic", "chkdsk C: /r"],
+                 "fix_exp": "Hardware POST completes and control passes into Windows."},
+                {"prompt": "Does it repeatedly cycle into the Automatic Repair / 'Prepare automatic repair' loop instead of the deskmaking?",
+                 "instruction": "A perpetual Automatic Repair loop signals missing/damaged boot files or a corrupt system state.",
+                 "fix": "Interrupt the boot to reach Recovery, then run Startup Repair, sfc /scannow, DISM, and chkdsk from the command prompt.",
+                 "fix_cmds": ["sfc /scannow", "DISM /Online /Cleanup-Image /RestoreHealth", "chkdsk C: /f"],
+                 "fix_exp": "Repair tools complete and Windows boots past the automatic-repair loop."},
+                {"prompt": "Is it stuck on the rotating 'spinning dots' animation with a lit disk light, and does Safe Mode load?",
+                 "instruction": "Safe Mode success shifts the cause to drivers/services; a hang even in Safe Mode points to system files or disk.",
+                 "fix": "Boot Safe Mode (or Safe Mode with Networking) to see if the desktop appears; disable bad drivers/startup items if it does.",
+                 "fix_cmds": ["bcdedit /set safeboot minimal"],
+                 "fix_exp": "Safe Mode reaches the desktop, isolating a boot driver/service fault (omitted under safeboot)."},
+                {"prompt": "Was a Windows Update, disk driver, or storage change immediately before the loop began?",
+                 "instruction": "A boot loop that follows an update/driver change is usually driver- or update-induced rather than hardware.",
+                 "fix": "Roll back the update/driver (or use Last Known Good / System Restore) from the recovery console.",
+                 "fix_cmds": ["DISM enable & System Restore", "bcdedit /bootsequence"],
+                 "fix_exp": "Rolling back the offending update/driver restores a normal boot."},
+                {"prompt": "Does the boot fail even after Startup Repair, sfc/DISM/chkdsk, and a driver rollback - pointing to boot-media/BCD damage?",
+                 "instruction": "A loop that survives all software repairs often means the BCD, boot sector, or boot files on disk are unrecoverable.",
+                 "fix": "Rebuild the BCD/boot sector (bootrec /rebuildbcd, /fixmbr, /fixboot) and test the disk surface for a failing drive.",
+                 "fix_cmds": ["bootrec /fixmbr", "bootrec /fixboot", "bootrec /rebuildbcd"],
+                 "fix_exp": "BCD rebuild resumes a normal boot or isolates a failing boot disk for replacement."},
+            ],
+        ),
+        # SYMPTOM-008: PC Very Slow / Freezing Intermittently / Loud Fan Noise
+        _symptom_tree(
+            "SYMPTOM-008",
+            "Windows 11/10 Enterprise Desktops",
+            "PC Very Slow / Freezing Intermittently / Loud Fan Noise",
+            "Windows", "L1-Helpdesk",
+            ["pc slow", "very slow", "freezing intermittently", "loud fan",
+             "system lag", "slow startup", "high cpu", "computer slow"],
+            ["Ask whether the slowness is constant, on startup, or only under specific load (fan noise peaks).",
+             "Check Task Manager for CPU/disk/RAM pressure and thermal throttling.",
+             "Confirm when it last performed well and whether a fan is audibly ramping continuously."],
+            [
+                {"prompt": "In Task Manager, is the disk pinned at 100%, RAM exhausted, or a single process pegging the CPU?",
+                 "instruction": "A saturated resource explains both slowness and transient freezes; fan noise often trails the CPU load.",
+                 "fix": "Identify and close the resource hog, free disk/RAM headroom, and address the culprit process or startup item.",
+                 "fix_cmds": ["Get-Process | Sort-Object CPU -Descending | Select-Object -First 8", "Get-Counter '\\PhysicalDisk(_Total)\\% Disk Time'"],
+                 "fix_exp": "Resource use normalises and the perceived slowness clears."},
+                {"prompt": "Is the CPU thermally throttling (fans loudly ramping) under load, as seen in HWiNFO/Task Manager?",
+                 "instruction": "Sustained high fan RPM with thermal throttling points to dust, a failed fan, or dried thermal paste rather than software.",
+                 "fix": "Check temps/fan RPM, clear dust from vents/fans, and replace dried thermal paste if thermal throttling is confirmed.",
+                 "fix_cmds": ["HWiNFO / openhardwaremonitor", "Get-WinEvent -ProviderName Kernel-Processor-Power"],
+                 "fix_exp": "Temperatures and fan curves return to normal; throttling stops."},
+                {"prompt": "Does the PC freeze/lag only at boot and first-login, then settle down after a few minutes?",
+                 "instruction": "Slow-then-settles startup suggests many startup programs, disk indexing, or a slow boot drive.",
+                 "fix": "Disable heavy startup items in Task Manager > Startup and Windows Services, and schedule maintenance/indexing.",
+                 "fix_cmds": ["Get-CimInstance Win32_StartupCommand", "msconfig /nk speciality"],
+                 "fix_exp": "Boot-to-idle time drops once startup bloat is trimmed."},
+                {"prompt": "Is the system drive a near-full HDD or a failing/aging drive (high chkdsk/event warnings)?",
+                 "instruction": "A nearly-full or failing boot drive causes severe slowness and intermittent freezes independent of CPU/RAM.",
+                 "fix": "Free significant drive headroom, run CHKDSK and SMART/S.M.A.R.T. health checks, and plan an SSD upgrade if failing.",
+                 "fix_cmds": ["chkdsk /f /r", "wmic diskdrive get status"],
+                 "fix_exp": "SMART reports healthy and free space/low I/O removes the throughput bottleneck."},
+                {"prompt": "Even with resources clear and temps normal, is the PC still intermittently frozen - pointing to a power/board-stability fault?",
+                 "instruction": "Sporadic freezes with no resource or thermal cause can be a failing PSU, chipset, or memory stability issue.",
+                 "fix": "Run a memory test, check the PSU for sag under load, and reseat/swap RAM and board components.",
+                 "fix_cmds": ["Windows Memory Diagnostic", "Stability/Power-state test"],
+                 "fix_exp": "Memory/PSU stability is verified or the failing component is isolated for replacement."},
+            ],
+        ),
+        # SYMPTOM-009: No Internet / Wi-Fi Connected Without Internet
+        _symptom_tree(
+            "SYMPTOM-009",
+            "Networking & Connectivity",
+            "No Internet / Wi-Fi Connected Without Internet",
+            "Windows", "L1-Helpdesk",
+            ["no internet", "internet not working", "wifi connected no internet",
+             "offline", "no dns", "wifi no signal", "online but no web"],
+            ["Ask whether the device shows a valid IP and 'Connected' with no internet, versus no usable Wi-Fi/Ethernet at all.",
+             "Check whether other devices on the same network/AP share the fault (isolates AP vs device).",
+             "Confirm whether DNS, proxy, captive portal, or a fresh network change is involved."],
+            [
+                {"prompt": "Are OTHER devices on the same Wi-Fi/network also without internet, or is it isolated to this one device?",
+                 "instruction": "A multi-device outage points to the AP/router/ISP; a single-device one points to that device's stack.",
+                 "fix": "If the whole site is offline, restart the router/AP and check the ISP/upstream link; if one device, continue on-device.",
+                 "fix_cmds": ["ping 8.8.8.8", "tracert 8.8.8.8"],
+                 "fix_exp": "The failure scope (site vs device) is established before deeper steps."},
+                {"prompt": "Does the device show a valid IP address but simple pings to an external IP (8.8.8.8) fail (L3 down)?",
+                 "instruction": "Ping fails with a valid local IP usually isolates to gateway/routing/ISP, while ping success with no web points to DNS.",
+                 "fix": "Check the default gateway, disable/re-enable the adapter (DHCP), and restart the router if the path is down.",
+                 "fix_cmds": ["ipconfig /renew", "ping -n 4 (gateway)", "ping -n 4 8.8.8.8"],
+                 "fix_exp": "The gateway and external ping reply, restoring the routed path."},
+                {"prompt": "Do pings to 8.8.8.8 work while pings to a hostname (google.com) fail - a DNS resolution problem?",
+                 "instruction": "A working L3 path with failing name resolution is a DNS fault, not an internet outage.",
+                 "fix": "Verify/restart the DNS client, flush DNS (ipconfig /flushdns), and test alternate DNS servers if the configured one fails.",
+                 "fix_cmds": ["ipconfig /flushdns", "nslookup google.com", "Scaan & set DNS 8.8.8.8"],
+                 "fix_exp": "Disolvement answers and hostnames resolve; the desktop reaches the internet."},
+                {"prompt": "Does a corporate captive portal, proxy, or VPN need to be on before internet works?",
+                 "instruction": "'Connected but no internet' on managed/guest networks is often a captive portal or proxy gateway step.",
+                 "fix": "Complete any captive-portal sign-in, disable a stale proxy, and connect the VPN/zero-trust client if required.",
+                 "fix_cmds": ["netsh winhttp show proxy", "ipconfig /all"],
+                 "fix_exp": "The network policy/client path connects and web access resumes."},
+                {"prompt": "Is 'Wi-Fi Connected without Internet' persistent after DNS, gateway, and network reset - pointing to the adapter/AP?",
+                 "instruction": "A device stack that stays dead across all logical fixes often needs an adapter reset or a nearer/healthier AP.",
+                 "fix": "Reset the Wi-Fi adapter (netsh wlan), move closer to/change AP/channel, and update the Wi-Fi driver.",
+                 "fix_cmds": ["netsh wlan disconnect", "netsh wlan connect name=SSID"],
+                 "fix_exp": "The adapter reconnects to a healthy signal and internet returns."},
+            ],
+        ),
+        # SYMPTOM-010: No Sound / Audio Output or Microphone Not Working
+        _symptom_tree(
+            "SYMPTOM-010",
+            "Operating Systems & Endpoints",
+            "No Sound / Audio Output or Microphone Not Working",
+            "Windows", "L1-Helpdesk",
+            ["no sound", "audio not working", "no audio", "microphone not working",
+             "speakers no sound", "audio device not detected", "sound problem"],
+            ["Ask whether there is no sound at all or only for one app/headset/mic.",
+             "Check the default playback/recording device and its set/volume in Sound Settings.",
+             "Confirm the cable/headset pairing and whether output and input fail together."],
+            [
+                {"prompt": "Is any sound device present, or does Sound Settings show no output/input device at all?",
+                 "instruction": "A missing device list points to a driver/HDMI-wait issue; a present-but-quiet one is config.",
+                 "fix": "Verify the default playback/recording device, unmute it, and confirm it is not disabled in Device Manager.",
+                 "fix_cmds": ["Get-AudioDevice -List", "Get-PnpDevice -Class AudioEndpoint"],
+                 "fix_exp": "Sound Settings lists the correct output/input device as default."},
+                {"prompt": "Is the system muted (speakers icon shows a slash) or the volume set to zero / pointing to the wrong endpoint?",
+                 "instruction": "The most common 'no sound' is a muted or default-to-wrong-device setting, not a driver fault.",
+                 "fix": "Unmute, raise volume, and set the correct default output (speakers vs HDMI vs headset) in Sound Settings.",
+                 "fix_cmds": ["Set-AudioDevice Playback 'Speakers'"],
+                 "fix_exp": "The correct device is default and unmuted; audio output is heard."},
+                {"prompt": "Is the issue limited to ONE app (e.g. Teams/Zoom/Chrome) while system sounds work?",
+                 "instruction": "Per-app audio failure is an app/routing issue, not the OS audio stack.",
+                 "fix": "Check the app's in-app audio device/volume, toggle its input/output device, and restart it.",
+                 "fix_cmds": ["Get-Process -Name Teams,zoom,chrome | Select-Object Name"],
+                 "fix_exp": "The app routes to the correct local/headset device and audio returns."},
+                {"prompt": "Is the headset/speakers correctly connected, and are the plug/port/Bluetooth pairing verified?",
+                 "instruction": "Audio connectors and Bluetooth pairings are common silent failure points before the OS stack.",
+                 "fix": "Reseat/pair the headset or speakers, try a different port/jack, and confirm the correct endpoint is now used.",
+                 "fix_cmds": ["Get-PnpDevice -Class Bluetooth,AudioEndpoint | fl"],
+                 "fix_exp": "The wired/wireless speaker pair and the OS default device now agree."},
+                {"prompt": "Does a =microphone/input issue persist, or does sound stay broken after driver reinstall and default-device reset?",
+                 "instruction": "Persistent output+input failure needs an audio driver refresh; a lone stubborn mic needs its privacy/permission setting.",
+                 "fix": "Reinstall/update the audio driver (and check mic privacy permissions), then run the Windows audio troubleshooter.",
+                 "fix_cmds": ["pnputil /remove-device AudioEndpoint", "msdt /id AudioPlaybackDiagnostic"],
+                 "fix_exp": "The driver refresh restores output/input; privacy grants restore the stubborn mic."},
+            ],
+        ),
+        # SYMPTOM-011: Printer Not Printing / Offline / Stuck in Queue
+        _symptom_tree(
+            "SYMPTOM-011",
+            "Printers & Peripherals",
+            "Printer Not Printing / Offline / Stuck in Queue",
+            "Windows", "L1-Helpdesk",
+            ["printer not printing", "printer offline", "stuck in queue",
+             "printer error", "print queue", "can't print", "printer spooler"],
+            ["Ask whether the printer shows as Offline, Error, or is stuck with jobs pending in the queue.",
+             "Confirm power, paper, ink/toner, and whether it is a network/wireless or USB printer.",
+             "Check the print spooler for a stuck or failed job blocking the queue."],
+            [
+                {"prompt": "Is the printer physically powered, online (not showing 'Offline'), and reporting no paper/ink error?",
+                 "instruction": "An Offline or erroring printer stops every queued job regardless of the software stack.",
+                 "fix": "Confirm power/paper/ink, clear any front-panel error, and reconnect the printer if the PC reports it offline.",
+                 "fix_cmds": ["Get-Printer | fl Name,PrinterStatus", "Restart-Service Spooler"],
+                 "fix_exp": "The printer reports Ready/Online and the status clears."},
+                {"prompt": "Is the print queue (printui /s /t) showing a stuck/failed job that blocks everything behind it?",
+                 "instruction": "One wedged job can halt the whole spooler for every user; clearing the queue unblocks printing.",
+                 "fix": "Clear the queue by canceling all documents, and restart the Print Spooler service if jobs remain stuck.",
+                 "fix_cmds": ["Get-PrintJob | Remove-PrintJob", "Restart-Service Spooler"],
+                 "fix_exp": "The queue empties and the spooler service is healthy for fresh jobs."},
+                {"prompt": "Is the printer a network/wireless or USB device, and is that transport (cable/port/Wi-Fi/print server) healthy?",
+                 "instruction": "A dead physical/logical path (USB, Wi-Fi, or TCP/IP port) makes the printer unreachable and 'offline'.",
+                 "fix": "Reseat/change the USB or confirm the network path (ping the printer IP), then re-add/redirect the printer to the live transport.",
+                 "fix_cmds": ["ping -n 4 (printer IP)", "Get-PrinterPort | fl Name,PrinterHostAddress"],
+                 "fix_exp": "The printer host is reachable and the port/transport serves fresh documents."},
+                {"prompt": "Is the correct printer driver installed, or did a driver/update break the device mapping?",
+                 "instruction": "A mismatched driver (or a bad update) causes jobs to fail, error, or vanish without printing.",
+                 "fix": "Reinstall the correct vendor driver, set it as default, and delete/re-add the printer port if needed.",
+                 "fix_cmds": ["pnputil /add-driver vendor.inf", "Get-Printer | fl DriverName"],
+                 "fix_exp": "The correct driver maps to the device and a test page prints."},
+                {"prompt": "After clearing the queue, addressing transport, and reinstalling the driver, does the printer still fail to print?",
+                 "instruction": "Persistent failure across queue, transport, and driver flags the device itself or its firmware/port config.",
+                 "fix": "Print a configuration/test page from the printer panel, and if needed perform a factory/port reset or replace the unit.",
+                 "fix_cmds": ["Printer self-test configuration page"],
+                 "fix_exp": "The self-test isolates a device fault, or a fresh port config restores printing."},
+            ],
+        ),
+        # SYMPTOM-012: Application Crashing / Not Opening / Showing Error
+        _symptom_tree(
+            "SYMPTOM-012",
+            "Applications & Software",
+            "Application Crashing, Not Opening, or Showing Error",
+            "Windows", "L1-Helpdesk",
+            ["application crash", "app crashing", "won't open", "app not opening",
+             "error message", "crashes on launch", "software error", "program not working"],
+            ["Ask whether the app fails to open, crashes during use, or shows a specific error code/message.",
+             "Establish whether it is a single app or affects many apps (points to a platform/runtime fault).",
+             "Note the exact error text, when it started, and whether it follows an update."],
+            [
+                {"prompt": "Is it a single application failing, or do many/several apps crash or refuse to open at once?",
+                 "instruction": "Many apps failing together points to a platform/OS/runtime fault; a single app is usually app-specific.",
+                 "fix": "If several apps fail, check the .NET/VC++ runtimes, a common DLL, or an OS update; a single app continues on-device.",
+                 "fix_cmds": ["Get-WinEvent -FilterHashtable @{LogName='Application';Level=2} -MaxEvents 25"],
+                 "fix_exp": "Event Log identifies whether the fault is one app or a shared runtime module."},
+                {"prompt": "What does the error message say - a code, a missing DLL, 'stopped working', or a crash on launch?",
+                 "instruction": "The exact error text directly names the missing component or failed operation.",
+                 "fix": "Read Event Viewer / the error dialog, locate the faulting module, and apply the matching fix (reinstall, DLL, runtimes).",
+                 "fix_cmds": ["Get-EventLog -LogName Application -InstanceId 1000 -Newest 10"],
+                 "fix_exp": "The faulting module is identified and matches a fixable cause."},
+                {"prompt": "Does the app open only in Safe Mode - indicating a conflicting driver/service/startup item?",
+                 "instruction": "Safe-Mode-only launch points to a conflicting third-party service or an autostarting helper.",
+                 "fix": "Boot to Safe Mode, then disable non-essential services/startup items and test the app repeatedly to find the blocking one.",
+                 "fix_cmds": ["msconfig /mask rm/release", "Get-CimInstance Win32_StartupCommand"],
+                 "fix_exp": "A clean Safe-Mode launch isolates the conflicting service/startup entry."},
+                {"prompt": "Did the crash begin after an update of the app, its runtime, or the OS - is a rollback available?",
+                 "instruction": "An app that breaks right after an update is usually fixed by updating again, repairing, or rolling back.",
+                 "fix": "Run the app installer in Repair mode, update it to the latest build, or roll back the offending OS/feature update.",
+                 "fix_cmds": ["Programs and Features > Repair", "Get-WindowsUpdateLog"],
+                 "fix_exp": "Repair/update/rollback restores a stable app launch."},
+                {"prompt": "Does the app crash at the same point even after reinstall, runtime updates, and clean boot - a corrupted install or data issue?",
+                 "instruction": "Reproducible crashes across reinstalls point to corrupted config/data or a deeper environment fault.",
+                 "fix": "Clear the app's cache/config, recreate its profile, verify the underlying data file, and escalate with collected crash dumps if it persists.",
+                 "fix_cmds": ["AppCrashDump collection (WER)", "Clear app cache/config all"],
+                 "fix_exp": "A fresh app config/data with healthy runtimes eliminates the crash for dispatch."},
+            ],
+        ),
+    ]
 
 
 def _screen_playbooks():
@@ -1549,17 +2115,15 @@ def main():
         src_trees = json.load(fh)
     n = len(src_trees)
 
-    # v33: drop the trailing companions to make room for the curated screen
-    # pack while holding TARGET_COUNT exactly. The last companion batch cycles
-    # across categories, so removing the tail preserves all 152 categories.
-    n_to_drop = len(_screen_playbooks())
-    dropped = src_trees[-n_to_drop:]
-    base = src_trees[:-n_to_drop]
+    # v34: the bundled databank grows from its v33 seed (which already contains
+    # the 40 curated screen playbooks) by exactly the 12 curated Master
+    # Symptom-First playbooks, holding TARGET_COUNT exactly. No seed trees are
+    # dropped - the screen pack stays and the symptom pack is appended, so all
+    # 152 categories are preserved and every SCREEN/SYMPTOM playbook is present.
+    base = src_trees[:]
     ids = {t["id"] for t in base}
-    for d in dropped:
-        ids.discard(d["id"])
 
-    out = base + _screen_playbooks()
+    out = base + _symptom_playbooks()
     # Unique-id guard against any collision with the retained baseline.
     for t in out:
         if t["id"] in ids and t not in base:
@@ -1596,8 +2160,7 @@ def main():
     print("total trees:      %d" % len(out))
     print("unique ids:       %d" % len({t["id"] for t in out}))
     print("distinct categories: %d" % len({t["category"] for t in out}))
-    print("screen pack:      %d playbooks (replaced %d companion trees)"
-          % (n_to_drop, n_to_drop))
+    print("symptom pack:     %d Master Symptom-First playbooks appended" % len(_symptom_playbooks()))
     print("frozen-screen trees: %d (all unique symptoms)" % len(frozen))
 
     with open(SRC, "w", encoding="utf-8") as fh:
