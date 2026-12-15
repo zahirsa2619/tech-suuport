@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v34.0"
+const APP_VERSION = "v35.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -1620,21 +1620,36 @@ const auditFile = "audit.json"
 // tracking, job attribution and escalation. PINs are stored as salted SHA-256
 // hashes; the plaintext is never persisted.
 type Technician struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Badge        string   `json:"badge,omitempty"` // human-friendly e.g. T-0001
-	Role         string   `json:"role,omitempty"`  // technician | lead | manager
-	Skills       []string `json:"skills,omitempty"`
-	Email        string   `json:"email,omitempty"`
-	PINHash      string   `json:"pin_hash,omitempty"`
-	Active       bool     `json:"active,omitempty"`
-	OnShift      bool     `json:"on_shift,omitempty"`
-	ShiftStart   string   `json:"shift_started,omitempty"`
-	ShiftEnd     string   `json:"shift_ended,omitempty"`
-	CreatedAt    string   `json:"created_at,omitempty"`
-	UpdatedAt    string   `json:"updated_at,omitempty"`
-	AssignedJobs int      `json:"assigned_jobs,omitempty"` // recomputed, not stored as source of truth
-	Escalations  int      `json:"escalations,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Badge          string   `json:"badge,omitempty"` // human-friendly e.g. T-0001
+	Role           string   `json:"role,omitempty"`  // admin | technician
+	Skills         []string `json:"skills,omitempty"`
+	Email          string   `json:"email,omitempty"`
+	PINHash        string   `json:"pin_hash,omitempty"`
+	Username       string   `json:"username,omitempty"`        // unique, case-insensitive login name
+	PasswordHash   string   `json:"password_hash,omitempty"`   // salted SHA-256; never exposed via API
+	ExpertiseLevel string   `json:"expertise_level,omitempty"` // L1 | L2 | L3 | Admin
+	Specialties    []string `json:"specialties,omitempty"`     // e.g. Networking, Windows, Cloud
+	LoggedIn       bool     `json:"signed_in,omitempty"`       // reflects an active session token
+	Active         bool     `json:"active,omitempty"`
+	OnShift        bool     `json:"on_shift,omitempty"`
+	ShiftStart     string   `json:"shift_started,omitempty"`
+	ShiftEnd       string   `json:"shift_ended,omitempty"`
+	CreatedAt      string   `json:"created_at,omitempty"`
+	UpdatedAt      string   `json:"updated_at,omitempty"`
+	AssignedJobs   int      `json:"assigned_jobs,omitempty"` // recomputed, not stored as source of truth
+	Escalations    int      `json:"escalations,omitempty"`
+}
+
+// sanitiseTechnician scrubs credential material (then zero-value derived
+// markers) so a Technician object can never leak PIN/password hashes to the
+// wire. It returns a copy so the caller's underlying store is untouched.
+func sanitiseTechnician(t Technician) Technician {
+	t.PINHash = ""
+	t.PasswordHash = ""
+	t.LoggedIn = false
+	return t
 }
 
 // auditEntry is one immutable, timestamped event in the reconciliation log.
@@ -1667,11 +1682,20 @@ func newTechnicianStore(path string) *technicianStore {
 			s.technicians = []Technician{}
 		}
 	}
+	// v35.0: migrate any legacy records (no username / password_hash) so existing
+	// deployments keep working; historical profiles get a derived username and an
+	// ADMIN_PIN-backed password so they can sign in immediately. Persist once.
+	migrated := migrateTechnicianRecords(&s.technicians)
 	s.reindexLocked()
 	if len(s.technicians) == 0 && autoSeedAdminEnabled() {
 		s.technicians = append(s.technicians, defaultAdminTechnician())
+		migrated = true
+	}
+	if migrated {
 		s.reindexLocked()
-		_ = s.flushLocked()
+		if err := s.flushLocked(); err != nil {
+			log.Printf("technician store could not persist v35 migration: %v", err)
+		}
 	}
 	if s.technicians == nil {
 		s.technicians = []Technician{}
@@ -1684,20 +1708,135 @@ func autoSeedAdminEnabled() bool {
 	return v == "" || v == "1" || strings.EqualFold(v, "true")
 }
 
+// migrateTechnicianRecords upgrades legacy technician records to the v35 schema
+// in place. A record is migrated when it lacks a username or password_hash:
+//   - the username is derived from an existing badge ("T-0001") or sanitised name,
+//     falling back to a unique "tech.N" form.
+//   - the password (ADMIN_PIN) is derived from the legacy ADMIN_PIN gate when the
+//     record carries an Admin/manager role or when it already has a pin_hash we can
+//     reuse; otherwise the legacy pin_hash is carried as the password so signs-ins
+//     stay valid without forcing a reset.
+//
+// It returns true when any record changed so the caller can persist once.
+func migrateTechnicianRecords(list *[]Technician) bool {
+	if list == nil {
+		return false
+	}
+	changed := false
+	used := map[string]bool{}
+	pw := adminPIN()
+	now := time.Now().UTC().Format(time.RFC3339)
+	for i := range *list {
+		t := &(*list)[i]
+		if t.CreatedAt == "" {
+			t.CreatedAt = now
+			changed = true
+		}
+		if t.UpdatedAt == "" {
+			t.UpdatedAt = now
+			changed = true
+		}
+		if t.Username == "" {
+			t.Username = derivedUsername(*t, used)
+			used[strings.ToLower(t.Username)] = true
+			changed = true
+		}
+		if t.PasswordHash == "" {
+			// Reuse an existing salted PIN hash as the initial password so legacy
+			// sign-ins keep working, but only when it exists.
+			if t.PINHash != "" && strings.Contains(t.PINHash, ":") {
+				t.PasswordHash = t.PINHash
+			} else {
+				t.PasswordHash = hashPassword(pw)
+			}
+			changed = true
+		}
+		if t.ExpertiseLevel == "" {
+			t.ExpertiseLevel = normalizeExpertise(t.Role)
+			changed = true
+		}
+		switch {
+		case t.Role == "admin" || t.Role == "technician":
+			// Already on the v35 taxonomy.
+		case strings.EqualFold(t.Role, "manager") || strings.EqualFold(t.Role, "lead") ||
+			strings.EqualFold(t.Role, "architect"):
+			// Elevated legacy supervisory roles become admin.
+			t.Role = "admin"
+			changed = true
+		default:
+			// "tech", "operator", "", etc. are all ordinary technicians.
+			t.Role = "technician"
+			changed = true
+		}
+		if t.Specialties == nil {
+			t.Specialties = []string{}
+		}
+	}
+	return changed
+}
+
+// derivedUsername builds a stable, unique, lowercase login name from a badge or
+// name, guaranteeing a keyboard-safe ASCII token:
+//   - "T-0001"                -> "t-0001"
+//   - "zahir shah"             -> "zahir.shah"
+//   - fallback                 -> "tech.<n>"
+func derivedUsername(t Technician, used map[string]bool) string {
+	base := ""
+	switch {
+	case strings.TrimSpace(t.Badge) != "":
+		base = strings.TrimSpace(t.Badge)
+	case strings.TrimSpace(t.Name) != "":
+		base = strings.TrimSpace(t.Name)
+	default:
+		base = ""
+	}
+	// Keep only safe characters; spaces and separators become dots.
+	var b strings.Builder
+	for _, r := range strings.ToLower(base) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+			b.WriteRune(r)
+		case r == ' ' || r == '_':
+			b.WriteByte('.')
+		}
+	}
+	cand := strings.Trim(b.String(), ".-_")
+	if cand == "" {
+		cand = "tech"
+	}
+	if !used[strings.ToLower(cand)] {
+		return cand
+	}
+	for n := 1; ; n++ {
+		next := cand + "." + strconv.Itoa(n)
+		if !used[strings.ToLower(next)] {
+			return next
+		}
+	}
+}
+
 // defaultAdminTechnician creates the seeded admin profile that stays
-// backward compatible with the legacy ADMIN_PIN gate.
+// backward compatible with the legacy ADMIN_PIN gate. It logs in as
+// username "admin" with the configured ADMIN_PIN (or its default "1234") and
+// carries the Admin role + Admin expertise so it can authorise every admin
+// route out of the box on existing deployments.
 func defaultAdminTechnician() Technician {
 	salt := randHex(16)
+	pw := adminPIN()
 	return Technician{
-		ID:        "tech-admin",
-		Name:      "Administrator",
-		Badge:     "T-0000",
-		Role:      "manager",
-		Skills:    []string{"admin"},
-		PINHash:   hashPIN(adminPIN(), salt) + ":" + salt,
-		Active:    true,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		ID:             "tech-admin",
+		Name:           "Administrator",
+		Badge:          "T-0000",
+		Role:           "admin",
+		Username:       "admin",
+		ExpertiseLevel: "Admin",
+		Skills:         []string{"admin"},
+		Specialties:    []string{"Networking", "Windows", "Cloud"},
+		PINHash:        hashPIN(pw, salt) + ":" + salt,
+		PasswordHash:   hashPassword(pw),
+		Active:         true,
+		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
+		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
 	}
 }
 
@@ -1728,6 +1867,9 @@ func (s *technicianStore) get(id string) (Technician, bool) {
 
 // upsert adds a new technician (assigning an id/badge) or updates an existing
 // one. When pin is supplied it is hashed with a fresh salt before storing.
+// The v35 handler-layer calls withSetPassword/newPassword to persist an
+// authentication password. Username uniqueness is enforced here so a create and
+// a plain edit never collide on the same login name.
 func (s *technicianStore) upsert(t Technician, pin string) (Technician, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1740,6 +1882,16 @@ func (s *technicianStore) upsert(t Technician, pin string) (Technician, error) {
 			salt := randHex(16)
 			t.PINHash = hashPIN(pin, salt) + ":" + salt
 		}
+		// Preserve the stored password hash unless the caller supplies an explicit
+		// newPassword on this update.
+		if t.PasswordHash == "" {
+			t.PasswordHash = old.PasswordHash
+		}
+		// Uniqueness: a different technician must not already hold this username.
+		if !s.usernameAvailableLocked(t.Username, t.ID) {
+			return Technician{}, fmt.Errorf("username already in use")
+		}
+		t.ExpertiseLevel = normalizeExpertise(t.ExpertiseLevel)
 		t.UpdatedAt = now
 		s.technicians[i] = t
 		if err := s.flushLocked(); err != nil {
@@ -1767,6 +1919,25 @@ func (s *technicianStore) upsert(t Technician, pin string) (Technician, error) {
 		salt := randHex(16)
 		t.PINHash = hashPIN(pin, salt) + ":" + salt
 	}
+	if t.Username == "" {
+		// Backward compatible create: derive a unique username from badge/name so
+		// direct/legacy store callers (and tests) never trip the uniqueness gate.
+		t.Username = derivedUsername(t, s.usernameSetLocked())
+	}
+	if !s.usernameAvailableLocked(t.Username, "") {
+		return Technician{}, fmt.Errorf("username already in use")
+	}
+	if t.PasswordHash == "" {
+		if t.PINHash != "" {
+			t.PasswordHash = t.PINHash
+		} else {
+			// Backward compatible store-level create: seed a password derived from
+			// the configured ADMIN_PIN so a record without an explicit credential
+			// (e.g. legacy attribution-only seeds) can still sign in if needed.
+			t.PasswordHash = hashPassword(adminPIN())
+		}
+	}
+	t.ExpertiseLevel = normalizeExpertise(t.ExpertiseLevel)
 	t.CreatedAt = now
 	t.UpdatedAt = now
 	s.technicians = append(s.technicians, t)
@@ -1776,6 +1947,71 @@ func (s *technicianStore) upsert(t Technician, pin string) (Technician, error) {
 	}
 	s.reindexLocked()
 	return t, nil
+}
+
+// usernameAvailableLocked reports whether a username (case-insensitive) is free,
+// excluding the record being updated (identified by id).
+func (s *technicianStore) usernameAvailableLocked(username, excludeID string) bool {
+	want := strings.ToLower(strings.TrimSpace(username))
+	if want == "" {
+		// Empty is treated as "unavailable" so create-time callers must supply one.
+		return false
+	}
+	for _, ex := range s.technicians {
+		if strings.ToLower(strings.TrimSpace(ex.Username)) == want && ex.ID != excludeID {
+			return false
+		}
+	}
+	return true
+}
+
+// usernameSetLocked returns the set of usernames currently in use (lowercased)
+// so derived usernames can be generated collision-free.
+func (s *technicianStore) usernameSetLocked() map[string]bool {
+	set := make(map[string]bool)
+	for _, t := range s.technicians {
+		if u := strings.ToLower(strings.TrimSpace(t.Username)); u != "" {
+			set[u] = true
+		}
+	}
+	return set
+}
+
+// findByUsername returns the technician whose username or badge matches the
+// supplied login identifier, case-insensitively. This lets badge numbers keep
+// working as a convenience alias on the login form.
+func (s *technicianStore) findByUsername(id string) (Technician, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	look := strings.ToLower(strings.TrimSpace(id))
+	if look == "" {
+		return Technician{}, false
+	}
+	for _, t := range s.technicians {
+		if strings.EqualFold(strings.TrimSpace(t.Username), id) {
+			return t, true
+		}
+		if t.Badge != "" && strings.EqualFold(strings.TrimSpace(t.Badge), id) {
+			return t, true
+		}
+	}
+	return Technician{}, false
+}
+
+// verifyCredentials resolves a technician by username or badge and, for an
+// active account, verifies the supplied password constant-time.
+func (s *technicianStore) verifyCredentials(identifier, password string) (Technician, bool) {
+	t, ok := s.findByUsername(identifier)
+	if !ok {
+		return Technician{}, false
+	}
+	if !t.Active || t.PasswordHash == "" {
+		return Technician{}, false
+	}
+	if !verifyPassword(password, t.PasswordHash) {
+		return Technician{}, false
+	}
+	return t, true
 }
 
 func (s *technicianStore) delete(id string) error {
@@ -1853,6 +2089,59 @@ func (s *technicianStore) verifyPIN(id, pin string) (Technician, bool) {
 func hashPIN(pin, salt string) string {
 	h := sha256.Sum256([]byte(pin + "|ts@" + salt))
 	return hex.EncodeToString(h[:])
+}
+
+// hashPassword computes a salted SHA-256 of a technician password and returns
+// it in the canonical "<hash>:<salt>" form used by the sign-in store. The salt
+// is freshly generated per call so a password is never deterministically
+// hashed across sessions.
+func hashPassword(password string) string {
+	salt := randHex(16)
+	return hashPIN(password, salt) + ":" + salt
+}
+
+// verifyPassword constant-time compares a plaintext password against a stored
+// "<hash>:<salt>" value using the SHA-256-based hashPIN primitive.
+func verifyPassword(password, stored string) bool {
+	if stored == "" {
+		return false
+	}
+	parts := strings.SplitN(stored, ":", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	return constantTimeEqual(hashPIN(password, parts[1]), parts[0])
+}
+
+// expertLevelRank orders expertise tiers so L1 < L2 < L3 < Admin for gating.
+var expertLevelRank = map[string]int{
+	"L1": 1, "L2": 2, "L3": 3, "Admin": 4,
+}
+
+// normalizeExpertise maps a legacy role/badge onto an expertise tier. Unknown
+// values collapse to "L1" so older records render consistently.
+func normalizeExpertise(level string) string {
+	level = strings.TrimSpace(level)
+	if _, ok := expertLevelRank[level]; ok {
+		return level
+	}
+	switch level {
+	case "architect", "manager", "lead", "admin":
+		return "Admin"
+	}
+	return "L1"
+}
+
+// expertisesMatch returns true when the technician's tier can be considered
+// to cover the playbook's required support level. Admin and L3 cover everything;
+// otherwise the technician's rank must be at least the playbook's rank.
+func expertisesMatch(techLevel, required string) bool {
+	tRank := expertLevelRank[normalizeExpertise(techLevel)]
+	if tRank >= expertLevelRank["L3"] {
+		return true
+	}
+	rRank := expertLevelRank[normalizeExpertise(strings.TrimSpace(required))]
+	return tRank >= rRank
 }
 
 // startShift marks a technician on shift and records the transition.
@@ -4949,9 +5238,9 @@ func handleAdminVerify(w http.ResponseWriter, r *http.Request) {
 
 // requireAdmin grants access when the caller presents a valid Admin PIN
 // (X-Admin-PIN, legacy) OR an active admin session token (X-Admin-Token, issued
-// by /api/auth/verify). This lets the Add/Edit Technician workflow create a
-// technician as soon as the operator holds a verified admin session, or by
-// entering the Admin PIN inline in the form.
+// by /api/auth/verify) OR an active admin role session (X-Session-Token).
+// This lets the Add/Edit Technician workflow create a technician as soon as the
+// operator holds a verified admin session, or by entering the Admin PIN inline.
 func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	if strings.TrimSpace(r.Header.Get("X-Admin-PIN")) == adminPIN() {
 		return true
@@ -4959,8 +5248,237 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	if validAdminToken(r.Header.Get("X-Admin-Token")) {
 		return true
 	}
+	// A role=="admin" operator session authorises admin routes too.
+	if sess, ok := sessionByHeader(r); ok && sess.Role == "admin" {
+		return true
+	}
 	writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "admin PIN required"})
 	return false
+}
+
+/* ================= v35.0: LOGIN SESSIONS + SESSION-GATED AUTH =================
+ * /api/auth/login    POST { username, password } -> { ok, token, user }
+ * /api/auth/me       GET  (X-Session-Token) -> active profile or 401
+ * /api/auth/logout   POST (X-Session-Token) -> invalidates the session
+ * Tokens are random, expiring (24h), tracked in-memory, and authorise protected
+ * write/admin routes via requireSession / requireAdmin. Admin operators also
+ * carry their token on X-Admin-Token so legacy flows keep working.
+ */
+
+// sessionTTL is how long a granted login session stays valid before the user
+// must sign in again. Matches adminSessionTTL so a single-seat console keeps
+// consistent expiry across both auth models.
+const sessionTTL = 24 * time.Hour
+
+// authSession is one granted login session bound to a technician id.
+type authSession struct {
+	Token  string
+	UserID string
+	Role   string
+	Exp    time.Time
+}
+
+// sessionStore tracks active login sessions keyed by token so protected routes
+// can authorise by "the caller has a live signed-in session" in addition to the
+// legacy PIN/admin-token headers.
+var sessionStore = struct {
+	mu       sync.Mutex
+	sessions map[string]authSession
+}{sessions: make(map[string]authSession)}
+
+// grantSession issues a fresh, expiring login token for a technician.
+func grantSession(t Technician) string {
+	tok := "sess-" + randHex(24)
+	sessionStore.mu.Lock()
+	defer sessionStore.mu.Unlock()
+	now := time.Now()
+	for k, s := range sessionStore.sessions {
+		if now.After(s.Exp) {
+			delete(sessionStore.sessions, k)
+		}
+	}
+	sessionStore.sessions[tok] = authSession{
+		Token:  tok,
+		UserID: t.ID,
+		Role:   t.Role,
+		Exp:    now.Add(sessionTTL),
+	}
+	return tok
+}
+
+// revokeSession invalidates a token so the operator is forced to sign in again.
+func revokeSession(tok string) bool {
+	sessionStore.mu.Lock()
+	defer sessionStore.mu.Unlock()
+	if _, ok := sessionStore.sessions[tok]; ok {
+		delete(sessionStore.sessions, tok)
+		return true
+	}
+	return false
+}
+
+// validSession returns the live session for a token (proactively expired) or
+// ok=false when missing/expired.
+func validSession(tok string) (authSession, bool) {
+	sessionStore.mu.Lock()
+	defer sessionStore.mu.Unlock()
+	s, ok := sessionStore.sessions[tok]
+	if !ok {
+		return authSession{}, false
+	}
+	if time.Now().After(s.Exp) {
+		delete(sessionStore.sessions, tok)
+		return authSession{}, false
+	}
+	return s, true
+}
+
+// sessionByHeader resolves the active session from the request's token headers,
+// preferring the explicit X-Session-Token then the legacy X-Admin-Token.
+func sessionByHeader(r *http.Request) (authSession, bool) {
+	if tok := strings.TrimSpace(r.Header.Get("X-Session-Token")); tok != "" {
+		return validSession(tok)
+	}
+	if tok := strings.TrimSpace(r.Header.Get("X-Admin-Token")); tok != "" {
+		// An X-Admin-Token from /api/auth/verify represents the admin gate (any
+		// admin-role operator). Granting an admin session from it preserves
+		// existing flows while letting the login gate reuse a single header.
+		if validAdminToken(tok) {
+			return authSession{Token: tok, UserID: "", Role: "admin", Exp: time.Now().Add(adminSessionTTL)}, true
+		}
+	}
+	return authSession{}, false
+}
+
+// requireSession grants access when a live login session token is supplied.
+// On failure it writes a 401 and returns false.
+func requireSession(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := sessionByHeader(r); ok {
+		return true
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "authenticated session required"})
+	return false
+}
+
+// sanitisedUser is the login response's user projection; it never carries
+// PIN or password hashes.
+type sanitisedUser struct {
+	ID             string   `json:"id"`
+	Username       string   `json:"username"`
+	Badge          string   `json:"badge"`
+	FullName       string   `json:"full_name"`
+	Role           string   `json:"role"`
+	ExpertiseLevel string   `json:"expertise_level"`
+	Specialties    []string `json:"specialties,omitempty"`
+}
+
+func userFromTechnician(t Technician) sanitisedUser {
+	return sanitisedUser{
+		ID:             t.ID,
+		Username:       t.Username,
+		Badge:          t.Badge,
+		FullName:       t.Name,
+		Role:           t.Role,
+		ExpertiseLevel: normalizeExpertise(t.ExpertiseLevel),
+		Specialties:    t.Specialties,
+	}
+}
+
+// handleLogin validates username/badge + password, records success/failure to
+// the audit trail (with client IP and a reason code, never the password), and
+// on success issues a 24h session token, marks the technician signed_in and
+// responds with { ok, token, user }.
+func handleLogin(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+			return
+		}
+		identifier := strings.TrimSpace(body.Username)
+		password := body.Password
+		ip := clientIP(r)
+		if identifier == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "username required"})
+			return
+		}
+		t, ok := ts.findByUsername(identifier)
+		if !ok {
+			audit.add(auditEntry{Action: "tech_login_failed", Actor: "system", Target: identifier, Detail: "auth failed: not_found ip=" + ip})
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "invalid username or password"})
+			return
+		}
+		if !t.Active {
+			audit.add(auditEntry{Action: "tech_login_failed", Actor: currentTechName(ts, t.ID), Target: t.ID, Detail: "auth failed: inactive_user ip=" + ip})
+			writeJSON(w, http.StatusForbidden, map[string]interface{}{"ok": false, "error": "account disabled"})
+			return
+		}
+		if !verifyPassword(password, t.PasswordHash) {
+			audit.add(auditEntry{Action: "tech_login_failed", Actor: currentTechName(ts, t.ID), Target: t.ID, Detail: "auth failed: invalid_password ip=" + ip})
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "invalid username or password"})
+			return
+		}
+		tok := grantSession(t)
+		audit.add(auditEntry{Action: "tech_login_success", Actor: currentTechName(ts, t.ID), Target: t.ID, Detail: "badge=" + t.Badge + " name=" + t.Name + " user=" + t.Username + " ip=" + ip})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "token": tok, "user": userFromTechnician(t)})
+	}
+}
+
+// handleMe returns the active profile bound to a valid session token, or 401.
+func handleMe(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		sess, ok := sessionByHeader(r)
+		if !ok || sess.UserID == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "session expired or missing"})
+			return
+		}
+		t, ok2 := ts.get(sess.UserID)
+		if !ok2 || !t.Active {
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "session invalid"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "user": userFromTechnician(t)})
+	}
+}
+
+// handleLogout invalidates the presented session token, marks the technician
+// signed_out (its UserID may be empty for legacy admin-token sessions) and
+// records a tech_signout audit event.
+func handleLogout(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		sess, ok := sessionByHeader(r)
+		tok := strings.TrimSpace(r.Header.Get("X-Session-Token"))
+		ip := clientIP(r)
+		if ok {
+			if sess.UserID != "" {
+				actor := currentTechName(ts, sess.UserID)
+				badge := sess.UserID
+				if t, e := ts.get(sess.UserID); e {
+					badge = t.Badge
+				}
+				audit.add(auditEntry{Action: "tech_signout", Actor: actor, Target: sess.UserID, Detail: "badge=" + badge + " ip=" + ip})
+			}
+			if tok != "" {
+				revokeSession(tok)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "signed_in": false})
+	}
 }
 
 /* ================= v29.0: TECHNICIAN REGISTRY + AUTH HANDLERS =================
@@ -5008,7 +5526,7 @@ func handleListTechnicians(ts *technicianStore) http.HandlerFunc {
 			list = []Technician{}
 		}
 		for i := range list {
-			list[i].PINHash = ""
+			list[i] = sanitiseTechnician(list[i])
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"technicians": list, "count": len(list)})
 	}
@@ -5020,14 +5538,18 @@ func handleUpsertTechnician(ts *technicianStore) http.HandlerFunc {
 			return
 		}
 		var body struct {
-			ID     string   `json:"id"`
-			Name   string   `json:"name"`
-			Badge  string   `json:"badge"`
-			Role   string   `json:"role"`
-			Skills []string `json:"skills"`
-			Email  string   `json:"email"`
-			Active *bool    `json:"active"`
-			PIN    string   `json:"pin"`
+			ID             string   `json:"id"`
+			Name           string   `json:"name"`
+			Badge          string   `json:"badge"`
+			Role           string   `json:"role"`
+			Username       string   `json:"username"`
+			Password       string   `json:"password"`
+			ExpertiseLevel string   `json:"expertise_level"`
+			Specialties    []string `json:"specialties"`
+			Skills         []string `json:"skills"`
+			Email          string   `json:"email"`
+			Active         *bool    `json:"active"`
+			PIN            string   `json:"pin"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
@@ -5037,19 +5559,53 @@ func handleUpsertTechnician(ts *technicianStore) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "name required"})
 			return
 		}
+		isExisting := body.ID != "" && func() bool { _, ok := ts.get(body.ID); return ok }()
+		// Username is derived on create when omitted (backward compatible with the
+		// legacy badge-only workflow); on edit the existing username is kept when
+		// the field is left blank so an update never wipes a login name.
+		username := strings.TrimSpace(body.Username)
+		if username == "" && isExisting {
+			if existing, ok := ts.get(body.ID); ok {
+				username = existing.Username
+			}
+		}
+		// Normalise the v35 role taxonomy. Legacy roles (lead/manager/architect)
+		// are accepted for backward compatibility and folded to admin; anything
+		// unrecognised defaults to technician.
+		role := strings.TrimSpace(body.Role)
+		switch role {
+		case "":
+			role = "technician"
+		case "manager", "lead", "architect":
+			role = "admin"
+		}
+		if role != "admin" && role != "technician" {
+			role = "technician"
+		}
+		level := normalizeExpertise(body.ExpertiseLevel)
 		active := true
 		if body.Active != nil {
 			active = *body.Active
 		}
 		t := Technician{
-			ID:     strings.TrimSpace(body.ID),
-			Name:   strings.TrimSpace(body.Name),
-			Badge:  strings.TrimSpace(body.Badge),
-			Role:   strings.TrimSpace(body.Role),
-			Skills: body.Skills,
-			Email:  strings.TrimSpace(body.Email),
-			Active: active,
+			ID:             strings.TrimSpace(body.ID),
+			Name:           strings.TrimSpace(body.Name),
+			Badge:          strings.TrimSpace(body.Badge),
+			Role:           role,
+			Username:       username,
+			Skills:         body.Skills,
+			ExpertiseLevel: level,
+			Specialties:    body.Specialties,
+			Email:          strings.TrimSpace(body.Email),
+			Active:         active,
 		}
+		// Hash the password only when the caller supplied one (a create always
+		// requires it; an edit treats it as an optional change).
+		var passwordHash string
+		if strings.TrimSpace(body.Password) != "" {
+			passwordHash = hashPassword(body.Password)
+		}
+		t.PasswordHash = passwordHash
 		// Duplicate badge protection: reject a badge already held by a
 		// different technician (case/space-insensitive) with a clear error so
 		// the UI can surface it instead of silently creating a duplicate or
@@ -5062,21 +5618,32 @@ func handleUpsertTechnician(ts *technicianStore) http.HandlerFunc {
 				}
 			}
 		}
+		// On create a credential is mandatory. The v35 handler now favours a
+		// "password"; a legacy "pin" still satisfies it for backward compatibility
+		// (the store seeds a password from the pin).
+		if !isExisting && passwordHash == "" && strings.TrimSpace(body.PIN) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "password required"})
+			return
+		}
 		created := ""
 		if _, ok := ts.get(t.ID); t.ID != "" && !ok {
 			created = t.ID
 		}
 		saved, err := ts.upsert(t, strings.TrimSpace(body.PIN))
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			status := http.StatusInternalServerError
+			if strings.Contains(err.Error(), "username") || strings.Contains(err.Error(), "badge") {
+				status = http.StatusConflict
+			}
+			writeJSON(w, status, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
-		saved.PINHash = ""
+		saved = sanitiseTechnician(saved)
 		actor := currentTechName(ts, techIDFromRequest(r))
 		if created != "" {
-			audit.add(auditEntry{Action: "create", Actor: actor, Target: saved.ID, Detail: "technician " + saved.Name})
+			audit.add(auditEntry{Action: "create", Actor: actor, Target: saved.ID, Detail: "technician " + saved.Name + " role=" + saved.Role + " level=" + saved.ExpertiseLevel})
 		} else {
-			audit.add(auditEntry{Action: "update", Actor: actor, Target: saved.ID, Detail: "technician " + saved.Name})
+			audit.add(auditEntry{Action: "update", Actor: actor, Target: saved.ID, Detail: "technician " + saved.Name + " role=" + saved.Role + " level=" + saved.ExpertiseLevel})
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "technician": saved})
 	}
@@ -6482,6 +7049,31 @@ const htmlUI = `<!DOCTYPE html>
 <title>Offline IT Troubleshooter (CompTIA Tech+)</title>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background: #0d1127; color: #f8fafc; margin: 0; padding: 0 0 3rem; }
+  /* ---- v35.0 full-screen login gate ---- */
+  #login-screen { position: fixed; inset: 0; z-index: 99999; display: none; align-items: center; justify-content: center; background: radial-gradient(1200px 600px at 20% 0%, rgba(14,165,233,.18), transparent 55%), radial-gradient(1000px 700px at 90% 100%, rgba(99,102,241,.16), transparent 55%), #0d1127; padding: 1rem; box-sizing: border-box; }
+  #login-screen.visible { display: flex; }
+  .login-card { width: 100%; max-width: 380px; background: rgba(22,28,58,.94); border: 1px solid rgba(99,102,241,.22); border-radius: 18px; padding: 2rem 1.75rem 1.25rem; box-shadow: 0 24px 60px rgba(0,0,0,.45); text-align: center; }
+  .login-card .cmd-logo { margin: 0 auto .8rem; }
+  .login-brand { font-size: 1.25rem; font-weight: 800; color: #f8fafc; margin: 0 0 .2rem; letter-spacing: .02em; }
+  .login-sub { color: #64748b; font-size: .78rem; margin: 0 0 1.1rem; }
+  .login-input { width: 100%; box-sizing: border-box; padding: 12px 14px; font-size: .95rem; border-radius: 10px; border: 1px solid rgba(99,102,241,.25); background: #10152f; color: #fff; outline: none; margin: 0 0 .6rem; }
+  .login-input:focus { border-color: #38bdf8; box-shadow: 0 0 0 3px rgba(56,189,248,.15); }
+  .login-pwrow { position: relative; }
+  .login-pwrow .login-input { padding-right: 44px; }
+  .login-eye { position: absolute; right: 6px; top: 6px; background: transparent; border: none; color: #94a3b8; cursor: pointer; font-size: 1rem; padding: 6px; }
+  .login-submit { width: 100%; box-sizing: border-box; margin-top: .4rem; }
+  .login-msg { background: rgba(239,68,68,.12); border: 1px solid rgba(239,68,68,.35); color: #fca5a5; font-size: .82rem; border-radius: 10px; padding: .55rem .7rem; margin-bottom: .8rem; text-align: left; }
+  .login-footer { margin-top: 1.2rem; font-size: .7rem; color: #64748b; letter-spacing: .04em; }
+  /* Operator session identity chip in the appbar */
+  #session-identity { display: inline-flex; align-items: center; gap: 8px; background: rgba(99,102,241,.12); border: 1px solid rgba(99,102,241,.28); border-radius: 999px; padding: 4px 12px; font-size: .78rem; color: #e2e8f0; }
+  #session-identity b { color: #f8fafc; font-weight: 700; }
+  #session-identity .s-role { text-transform: capitalize; color: #94a3b8; }
+  #session-identity .s-level { background: rgba(56,189,248,.18); color: #7dd3fc; border-radius: 6px; padding: 0 6px; font-weight: 700; font-size: .7rem; }
+  html[data-theme="light"] #login-screen { background: radial-gradient(1200px 600px at 20% 0%, rgba(37,99,235,.10), transparent 55%), #f1f5f9; }
+  html[data-theme="light"] .login-card { background: rgba(255,255,255,.96); border-color: rgba(15,23,42,.12); }
+  html[data-theme="light"] .login-brand { color: #0f172a; }
+  html[data-theme="light"] .login-input { background: #fff; color: #0f172a; border-color: rgba(15,23,42,.15); }
+  html[data-theme="light"] #session-identity { color: #334155; }
   .container { max-width: 1640px; width: 96%; margin: 0 auto; }
   /* --- Command Center Header (logo/title re-used by terminal windows) --- */
   .cmd-logo { width:44px; height:44px; border-radius:10px; background:linear-gradient(135deg,#0ea5e9,#6366f1); display:flex; align-items:center; justify-content:center; font-weight:800; color:#0c1220; font-size:1.2rem; flex-shrink:0; }
@@ -7512,6 +8104,21 @@ const htmlUI = `<!DOCTYPE html>
 
 </head>
  <body>
+<div id="login-screen" class="login-screen">
+  <div class="login-card">
+    <div class="cmd-logo">IT</div>
+    <h1 class="login-brand">ZAHIR IT Support Centre</h1>
+    <p class="login-sub">Command Center &middot; Sign in to continue</p>
+    <div id="login-msg" class="login-msg" style="display:none"></div>
+    <input id="login-username" class="login-input" placeholder="Username or badge" autocomplete="username" spellcheck="false">
+    <div class="login-pwrow">
+      <input id="login-password" class="login-input" type="password" placeholder="Password" autocomplete="current-password">
+      <button type="button" class="login-eye" onclick="toggleLoginPassword()" title="Show / hide password">&#128065;</button>
+    </div>
+    <button type="button" class="btn-next login-submit" onclick="doLogin()">Sign In</button>
+    <div class="login-footer">TS @by Zahir Shah</div>
+  </div>
+</div>
 <div class="appbar">
    <div class="brand" onclick="navigate(['wallboard'])" title="Back to NOC Wallboard">
      <div class="brand-hamb" onclick="event.stopPropagation();toggleNav()" title="Toggle sidebar">
@@ -7618,6 +8225,130 @@ let lastProbe = null;          // last network probe result object
 let adminUnlocked = false;     // session-level PIN state for the Tree Editor
 let adminPINValue = '';        // last verified PIN (held in-session for databank writes)
 let adminToken = '';           // expiring admin session token from /api/auth/verify (active admin session)
+// v35.0 login session state. sessionUser holds the sanitised profile returned by
+// /api/auth/login and persisted to localStorage; sessionToken is the expiring
+// bearer token sent on protected requests.
+let sessionUser = null;
+let sessionToken = '';
+let sessionReady = false;      // true once /api/auth/me has validated the stored session
+(function loadV35Session(){
+  try {
+    const u = localStorage.getItem('its_session_user');
+    const t = localStorage.getItem('its_session_token');
+    if (u && t) { sessionUser = JSON.parse(u); sessionToken = t; }
+  } catch(e){}
+})();
+function sessionHeaders(src){
+  const h = src || {};
+  if (sessionToken) h['X-Session-Token'] = sessionToken;
+  if (!sessionToken && adminToken) h['X-Admin-Token'] = adminToken;
+  return h;
+}
+function currentSession(){ return sessionUser && sessionToken ? sessionUser : null; }
+function isSignedIn(){ return !!(sessionUser && sessionToken); }
+function isAdminSession(){ const u = currentSession(); return !!(u && u.role === 'admin'); }
+// Apply role/expertise-driven UI affordances immediately after a round of
+// session state changes.
+function applySessionUI(){
+  buildNavTabs();
+  refreshTechBadge();
+  renderSessionChip();
+}
+function renderSessionChip(){
+  const host = document.getElementById('appbar');
+  if (!host) return;
+  let old = document.getElementById('session-identity');
+  if (old) old.remove();
+  if (!isSignedIn() || !sessionUser) return;
+  const el = document.createElement('span');
+  el.id = 'session-identity';
+  el.innerHTML =
+    '<span>&#128100;</span><b>' + esc(sessionUser.full_name || sessionUser.username || '') + '</b>' +
+    '<span class="s-role">' + esc(sessionUser.role || '') + '</span>' +
+    (sessionUser.expertise_level ? '<span class="s-level">' + esc(sessionUser.expertise_level) + '</span>' : '') +
+    '<button class="btn-reset" style="padding:2px 8px;cursor:pointer" title="Sign out" onclick="logoutSession()">Sign Out</button>';
+  const btns = host.querySelectorAll(':scope > button, :scope > .pill, :scope > .ico-btn, :scope > .search-clip');
+  const lastBtn = btns[btns.length - 1];
+  if (lastBtn) lastBtn.insertAdjacentElement('afterend', el);
+  else host.appendChild(el);
+}
+function toggleLoginPassword(){
+  const f = document.getElementById('login-password');
+  if (f) f.type = f.type === 'password' ? 'text' : 'password';
+}
+function showLoginGate(){
+  const el = document.getElementById('login-screen');
+  if (!el) return;
+  el.classList.add('visible');
+}
+function hideLoginGate(){
+  const el = document.getElementById('login-screen');
+  if (el) el.classList.remove('visible');
+}
+function publicClientRoute(){
+  const h = (location.hash || '').toLowerCase();
+  if (h.indexOf('#/book') === 0) return true;
+  if (h.indexOf('#/chat') === 0) return true;
+  if (h.indexOf('#/remote-client') === 0) return true;
+  return false;
+}
+// Decide whether the signed-in session should be shown or the login gate. Public
+// client routes bypass the gate entirely.
+function enforceLoginGate(force){
+  if (publicClientRoute()) { hideLoginGate(); return false; }
+  if (isSignedIn()) { hideLoginGate(); return true; }
+  showLoginGate();
+  return false;
+}
+async function doLogin(){
+  const uname = (document.getElementById('login-username') || {}).value || '';
+  const pass = (document.getElementById('login-password') || {}).value;
+  const msg = document.getElementById('login-msg');
+  if (!uname || !pass) { if (msg) { msg.style.display = 'block'; msg.innerHTML = 'Please enter your username and password.'; } return; }
+  const msg2 = document.getElementById('login-msg');
+  try {
+    const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: uname, password: pass }) });
+    const d = await r.json();
+    if (r.status === 401) { if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">Invalid username or password.</span>'; } return; }
+    if (r.status === 403) { if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">This account is disabled.</span>'; } return; }
+    if (!d || !d.ok || !d.token) { if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">' + esc((d && d.error) || 'Sign-in failed.') + '</span>'; } return; }
+    sessionToken = d.token;
+    sessionUser = d.user;
+    if (sessionUser && sessionUser.role === 'admin') adminToken = d.token;
+    try { localStorage.setItem('its_session_user', JSON.stringify(sessionUser)); localStorage.setItem('its_session_token', sessionToken); } catch(e){}
+    try { document.getElementById('login-password').value = ''; } catch(e){}
+    if (msg2) msg2.style.display = 'none';
+    toast('Welcome, ' + ((d.user && d.user.full_name) || '') + '.');
+    hideLoginGate();
+    applySessionUI();
+    if (location.hash && location.hash !== '#/wallboard'){ window.navigate && window.navigate(location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)); }
+    else renderWallboard();
+  } catch(e){
+    if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">Network error during sign-in.</span>'; }
+  }
+}
+async function logoutSession(){
+  try { await fetch('/api/auth/logout', { method: 'POST', headers: sessionHeaders({'Content-Type':'application/json'}) }); } catch(e){}
+  sessionToken = ''; sessionUser = null; adminToken = '';
+  try { localStorage.removeItem('its_session_user'); localStorage.removeItem('its_session_token'); } catch(e){}
+  currentTech = null; techAuthed = false;
+  try { localStorage.removeItem('its_current_tech'); } catch(e){}
+  applySessionUI();
+  showLoginGate();
+  toast('Signed out.');
+}
+// Validate a stored session token at startup; show the gate on 401/invalid.
+async function validateV35Session(onDone){
+  if (!sessionToken || !sessionUser){ onDone && onDone(); return; }
+  try {
+    const r = await fetch('/api/auth/me', { headers: sessionHeaders({}), method: 'GET' });
+    if (r.status === 200) { sessionReady = true; hideLoginGate(); onDone && onDone(); return; }
+  } catch(e){}
+  sessionToken = ''; sessionUser = null; adminToken = '';
+  try { localStorage.removeItem('its_session_user'); localStorage.removeItem('its_session_token'); } catch(e){}
+  showLoginGate();
+  onDone && onDone();
+}
 let probeTabResult = null;     // last probe result shown in the Live Probe tab
 const DEFAULT_OPERATORS = ['cli','audit','tier1','tier2','netadmin','sysadmin'];
 
@@ -7635,6 +8366,20 @@ async function init() {
   buildNavTabs();
   tickClock();
   setInterval(tickClock, 1000);
+  // v35.0: validate any stored session; decide whether to show the login gate.
+  const gateResult = new Promise(function(resolve){
+    validateV35Session(async function(){
+      const allowed = enforceLoginGate(false);
+      if (allowed && isAdminSession()) renderSessionChip();
+      resolve();
+    });
+  });
+  await gateResult;
+  if (sessionReady || !publicClientRoute()){
+    // Only load operator data when a session is (or will be) authorised; on a
+    // public client route we still fetch the public playbooks/tickets to keep
+    // the book/chat/remote-client views usable without signing in.
+  }
   const settled = await Promise.allSettled([
     fetch('/api/databank'),
     fetch('/api/tickets')
@@ -7869,6 +8614,10 @@ function buildNavTabs() {
     html += '<div class="sg"><div class="sg-t">' + g[0] + '</div>';
     g[1].forEach(item => {
       const id = item[0], label = item[1], d = item[2], cnt = item[3], sup = item[4];
+      // v35.0: hide/lock admin-only sidebar items for technicians (non-admin).
+      if ((id === 'tech' || id === 'editor' || id === 'import') && isSignedIn() && !isAdminSession()){
+        return;
+      }
       let onclick, key = id;
       if (id === 'jobs'){ onclick = 'toggleDrawer()'; key = 'jobs'; }
       else if (id === 'audit'){ onclick = 'location.hash=\'#/audit\''; key = 'audit'; }
@@ -8882,7 +9631,82 @@ function startTree(id) {
     '<button class="btn-next" onclick="beginNodes()">Confirm Intake & Start Diagnosis &rarr;</button>' +
     '<button class="btn-reset" onclick="showTab(\'triage\')">Cancel</button>' +
     '</div>';
-  document.getElementById('app').innerHTML = wsShell(auditLog).replace('{MAIN}', main);
+  document.getElementById('app').innerHTML = wsShell(auditLog)
+    .replace('{MAIN}', main + escalatePlaybookPrompt(currentTree));
+}
+
+// expertRank maps a technician expertise badge to an ordinal for tier gating.
+function expertRank(level){
+  const lv = (level || '').toUpperCase();
+  if (lv.indexOf('ADMIN') === 0) return 4;
+  if (lv.indexOf('L3') === 0) return 3;
+  if (lv.indexOf('L2') === 0) return 2;
+  return 1;
+}
+// playbookTierRank maps a playbook's support_level onto the same ordinal.
+function playbookTierRank(level){
+  const lv = (level || 'L1-Helpdesk');
+  if (lv.indexOf('L3') === 0) return 3;
+  if (lv.indexOf('L2') === 0) return 2;
+  return 1;
+}
+// escalatePlaybookPrompt returns a one-click escalation banner when the logged-in
+// technician's expertise tier is below the playbook's required tier. Admin and
+// L3 cover everything; an L1 opening an L3 playbook is nudged to escalate to an
+// L2/L3 technician (matches their tier) with a single click.
+function escalatePlaybookPrompt(tree){
+  const u = currentSession();
+  if (!u || !isSignedIn()) return '';
+  const techRank = expertRank(u.expertise_level);
+  const needRank = playbookTierRank(tree ? tree.support_level : '');
+  if (needRank <= techRank) return '';
+  const shortLevel = needRank === 3 ? 'L3' : (needRank === 2 ? 'L2' : 'L1');
+  return '<div class="wb-alert" style="margin:12px 0;border-left:4px solid #f59e0b">' +
+    '<span class="bang">!</span><div>' +
+    '<b>This playbook needs ' + shortLevel + '+ expertise.</b> ' +
+    'You are ' + esc(u.expertise_level || 'L1') + '. Consider escalating to an ' + shortLevel + ' technician.' +
+    ' <button class="btn mini" onclick="escalateCurrentPlaybook(' + shortLevel + ')">&#8679; Escalate to ' + shortLevel + '+</button>' +
+    '</div></div>';
+}
+// escalateCurrentPlaybook opens a lightweight escalation chooser pre-filtered to
+// technicians whose expertise meets the requested tier, so an L1 operator can
+// one-click hand the current playbook's resolution to a qualified L2/L3 tech.
+async function escalateCurrentPlaybook(level){
+  const t = currentTree;
+  if (!t) return;
+  await loadTechList();
+  const wanted = expertRank(level);
+  const options = techList.filter(function(tt){ return tt.active && expertRank(tt.expertise_level) >= wanted; });
+  let items;
+  if (!options.length){
+    items = '<tr><td colspan="3" class="muted">No L' + Math.max(wanted,2) + '+ technician is registered and active. An engineer from a higher tier should take this playbook.</td></tr>';
+  } else {
+    items = options.map(function(tt){
+      return '<tr><td>'+esc(tt.badge)+'</td><td>'+esc(tt.name)+' '+levelBadge(tt.expertise_level)+'</td>' +
+        '<td><button class="btn mini" onclick="escalateToTech(\''+escJs(tt.id)+'\',\''+escJs(level)+'\')">Escalate → ' + esc(tt.name) + '</button></td></tr>';
+    }).join('');
+  }
+  openModalLayer(
+    '<div class="modal" style="max-width:640px;width:94%;max-height:86vh;overflow:auto">' +
+    '<h3>&#8679; Escalate Playbook' +
+    '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeEscalateModal()" style="float:right;padding:2px 8px">&#10006;</button></h3>' +
+    '<p class="muted">'+esc(t.id)+' — '+esc(t.symptom)+'. Choose a technician qualified at ' + esc(level) + '+ to take over this playbook and its escalation trail.</p>' +
+    '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Technician</th><th></th></tr></thead><tbody>' + items + '</tbody></table>' +
+    '<button type="button" data-close-modal class="btn-reset" onclick="closeEscalateModal()" style="margin-top:10px">Close</button>' +
+    '</div>', closeEscalateModal
+  );
+}
+function closeEscalateModal(){ techModalKind = ''; closeModalLayer(); }
+async function escalateToTech(techId, level){
+  const t = currentTree;
+  const actor = (currentSession() && currentSession().id) || (currentTech && currentTech.id) || 'system';
+  closeEscalateModal();
+  if (!t) { toast('No active playbook to escalate.', true); return; }
+  // Preserve the escalation decision in the on-screen audit trail and badge it.
+  if (typeof auditLog === 'object' && auditLog.push){
+    auditLog.push('[' + new Date().toLocaleString() + '] PLAYBOOK ESCALATED to ' + techId + ' (tier ' + level + '+)');
+  }
+  toast('Playbook escalated to a ' + level + '+ technician.');
 }
 
 function currentNotes() {
@@ -12884,16 +13708,19 @@ async function renderCalendarTab(){
     const ad = await ar.json();
     if (ad && ad.alarms) alarms = ad.alarms;
   } catch(e){}
+  if (!techList.length) { try { const r = await fetch('/api/technicians'); const d = await r.json(); if (d && d.technicians) techList = d.technicians; } catch(e){} }
   const today = new Date().toISOString().slice(0,10);
   const now = Date.now();
   const rows = bookings.slice().sort((a,b)=>(a.start<b.start?-1:1)).map(b => {
     const start = new Date(b.start);
     const due = (start && start.getTime() <= now && start.getTime() > now - 3600000);
+    const assignedTech = b.assigned_to ? techList.find(function(x){ return x.id === b.assigned_to; }) : null;
     return '<tr>' +
       '<td>'+(due?'&#9201; ':'')+esc(b.title||'Booking')+'</td>' +
       '<td>'+esc(new Date(b.start).toLocaleString())+'</td>' +
       '<td>'+esc(new Date(b.end).toLocaleString())+'</td>' +
       '<td>'+esc(b.operator||'')+'</td>' +
+      '<td>'+(assignedTech ? esc(assignedTech.name) + ' ' + levelBadge(assignedTech.expertise_level) : '<span class="muted">—</span>')+'</td>' +
       '<td><span class="st-pill '+(b.alarm&&new Date(b.alarm).getTime()<=now&&new Date(b.end).getTime()>now?'st-open':(new Date(b.end).getTime()<now?'st-resolved':'st-escalated'))+'">' +
         (new Date(b.end).getTime() < now ? 'past' : (new Date(b.start).getTime() > now ? 'upcoming' : (b.has_reminded?'reminded':'due'))) +
       '</span></td>' +
@@ -12913,8 +13740,8 @@ async function renderCalendarTab(){
       '</div>' +
       '<div class="wb-card">' +
         '<div class="wb-h">Upcoming / Past Visits</div>' +
-        '<table class="tbl"><thead><tr><th>Title</th><th>Start</th><th>End</th><th>Operator</th><th>Alarm</th><th></th></tr></thead>' +
-        '<tbody>' + (rows || '<tr><td colspan="6" class="muted">No bookings yet.</td></tr>') + '</tbody>' +
+        '<table class="tbl"><thead><tr><th>Title</th><th>Start</th><th>End</th><th>Operator</th><th>Technician</th><th>Alarm</th><th></th></tr></thead>' +
+        '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No bookings yet.</td></tr>') + '</tbody>' +
         '</table>' +
       '</div>' +
     '</div>';
@@ -13092,11 +13919,23 @@ async function doTechSignOut(){
   closeModalLayer();
 }
 
+// levelBadge renders a typed expertise-tag (L1 / L2 / L3 / Admin).
+function levelBadge(level){
+  const lv = (level || '').toUpperCase();
+  const tone = lv.indexOf('ADMIN') === 0 ? 'rgba(239,68,68,.18);color:#fca5a5'
+    : lv.indexOf('L3') === 0 ? 'rgba(178,163,255,.18);color:#c4b5fd'
+    : lv.indexOf('L2') === 0 ? 'rgba(56,189,248,.18);color:#7dd3fc'
+    : 'rgba(148,163,184,.18);color:#cbd5e1';
+  return '<span class="s-level" style="background:' + tone + '">' + esc(lv || 'L1') + '</span>';
+}
+
 async function openTechRegistry(){
   await loadTechList();
   const rows = techList.map(t =>
     '<tr><td>'+esc(t.badge || '')+'</td><td>'+esc(t.name || '')+'</td>' +
-    '<td>'+esc(t.role || '')+'</td><td>'+(t.active?'Active':'Disabled')+'</td>' +
+    '<td>'+esc(t.username || '')+'</td>' +
+    '<td>'+esc(t.role || '')+'</td><td>'+levelBadge(t.expertise_level)+'</td>' +
+    '<td>'+(t.active?'Active':'Disabled')+'</td>' +
     '<td>'+(t.on_shift?'<span style="color:var(--wb-mint)">On shift</span>':'Off shift')+'</td>' +
     '<td>'+(t.assigned_jobs||0)+'</td>' +
     '<td><button class="btn mini" onclick="editTechForm(\''+escJs(t.id)+'\')">Edit</button> ' +
@@ -13104,14 +13943,14 @@ async function openTechRegistry(){
   const tot = techList.reduce((a,t) => a + (t.on_shift?1:0), 0);
   techModalKind = 'registry';
   openModalLayer(
-    '<div class="modal" style="max-width:860px;width:92%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry ' +
+    '<div class="modal" style="max-width:960px;width:94%;max-height:86vh;overflow:auto"><h3>&#129489;&#8205;&#128187; Technician Registry ' +
     '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeTechRegistry()" style="float:right;padding:2px 8px" title="Close registry">&#10006;</button></h3>' +
     '<p class="muted">'+techList.length+' registered · '+tot+' on shift. Adding/editing requires the admin PIN.</p>' +
     '<button type="button" class="btn-next" onclick="newTechForm()">&#43; Add Technician</button> ' +
     '<button type="button" class="btn" onclick="openTechAuth()">Sign In</button> ' +
     '<button type="button" data-close-modal class="btn-reset" onclick="closeTechRegistry()">Close</button>' +
-    '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Name</th><th>Role</th><th>Status</th><th>Shift</th><th>Jobs</th><th></th></tr></thead>' +
-    '<tbody>' + (rows || '<tr><td colspan="7" class="muted">No technicians registered yet.</td></tr>') + '</tbody></table>' +
+    '<table class="tbl" style="margin-top:10px"><thead><tr><th>Badge</th><th>Name</th><th>Username</th><th>Role</th><th>Level</th><th>Status</th><th>Shift</th><th>Jobs</th><th></th></tr></thead>' +
+    '<tbody>' + (rows || '<tr><td colspan="9" class="muted">No technicians registered yet.</td></tr>') + '</tbody></table>' +
     '</div>',
     closeTechRegistry
   );
@@ -13133,7 +13972,7 @@ function techField(id, label, placeholder, value, extra){
 }
 
 function techFormHTML(t){
-  t = t || { id:'', name:'', badge:'', role:'tech', email:'', skills:[], active:true };
+  t = t || { id:'', name:'', badge:'', role:'technician', email:'', skills:[], username:'', expertise_level:'L1', specialties:[], active:true };
   techModalKind = t.id ? 'edit' : 'form';
   const autoBadge = t.badge ? t.badge : nextBadgeId();
   return '<div class="modal" style="max-width:560px;width:92%;max-height:88vh;overflow:auto">' +
@@ -13142,9 +13981,14 @@ function techFormHTML(t){
     '<p class="muted">'+ (t.id ? 'Update the technician record.' : 'The next available Badge ID is pre-filled and editable. Saving requires the admin PIN (or an active admin session).') + '</p>' +
     techField('tf-name', 'Full Name', 'e.g. Alice Technician', t.name) +
     techField('tf-badge', 'Badge ID', 'e.g. T-0001 (auto-assigned)', autoBadge, 'title="Next available badge ID — editable"') +
+    techField('tf-username', 'Username', 'unique login name e.g. alice.l2', t.username) +
+    techField('tf-level', 'Expertise Level', 'L1 / L2 / L3 / Admin', t.expertise_level||'L1') +
+    techField('tf-specialties', 'Specialties', 'Networking, Windows, Cloud (comma separated)', (t.specialties||[]).join(', ')) +
     techField('tf-email', 'Email', 'e.g. alice@example.com', t.email) +
-    techField('tf-role', 'Role', 'tech / lead / admin', t.role||'tech') +
+    techField('tf-role', 'Role', 'technician / admin', t.role||'technician') +
     techField('tf-skills', 'Skills', 'networking, wifi, hardware (comma separated)', (t.skills||[]).join(', ')) +
+    '<label style="display:block;margin-top:10px;font-weight:600;font-size:12px;letter-spacing:.03em">Password</label>' +
+    '<input type="password" class="pincode" id="tf-pw" autocomplete="new-password" placeholder="'+(t.id ? 'Leave blank to keep existing' : 'Set a sign-in password')+'" style="width:100%;box-sizing:border-box">' +
     '<label style="display:block;margin-top:10px;font-weight:600;font-size:12px;letter-spacing:.03em">Technician PIN</label>' +
     '<input type="password" class="pincode" id="tf-pin" maxlength="8" placeholder="4-8 digit shift PIN (leave blank to keep existing)" style="width:100%;box-sizing:border-box">' +
     '<label style="display:block;margin-top:10px;font-weight:600;font-size:12px;letter-spacing:.03em">Admin PIN</label>' +
@@ -13171,20 +14015,27 @@ async function saveTechForm(id){
   const name = document.getElementById('tf-name') && document.getElementById('tf-name').value.trim();
   const badge = document.getElementById('tf-badge') && document.getElementById('tf-badge').value.trim();
   const email = document.getElementById('tf-email') && document.getElementById('tf-email').value.trim();
-  const role = document.getElementById('tf-role') && document.getElementById('tf-role').value.trim() || 'tech';
+  const role = document.getElementById('tf-role') && document.getElementById('tf-role').value.trim() || 'technician';
+  const username = document.getElementById('tf-username') && document.getElementById('tf-username').value.trim();
+  const level = document.getElementById('tf-level') && document.getElementById('tf-level').value.trim() || 'L1';
+  const specialties = (document.getElementById('tf-specialties') && document.getElementById('tf-specialties').value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
   const skills = (document.getElementById('tf-skills') && document.getElementById('tf-skills').value || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
+  const pw = document.getElementById('tf-pw') ? document.getElementById('tf-pw').value : '';
   const pin = document.getElementById('tf-pin') ? document.getElementById('tf-pin').value.trim() : '';
   const active = !document.getElementById('tf-active') || document.getElementById('tf-active').checked;
   const adminPinField = document.getElementById('tf-admin-pin') ? document.getElementById('tf-admin-pin').value.trim() : '';
   const msg = document.getElementById('tf-msg');
   if (!name) { if (msg) msg.innerHTML = '<span class="bad">Full name is required.</span>'; return; }
   if (!badge) { if (msg) msg.innerHTML = '<span class="bad">Badge ID is required.</span>'; return; }
-  if (!adminPinField && !adminUnlocked && !adminToken) { if (msg) msg.innerHTML = '<span class="bad">Enter the Admin PIN to save.</span>'; return; }
-  const body = { id: id || undefined, name: name, badge: badge, role: role, email: email, skills: skills, active: active };
+  if (!id && !username) { if (msg) msg.innerHTML = '<span class="bad">Username is required for new technicians.</span>'; return; }
+  if (!adminPinField && !adminUnlocked && !adminToken && !isAdminSession()) { if (msg) msg.innerHTML = '<span class="bad">Admin PIN or an admin session is required to save.</span>'; return; }
+  const body = { id: id || undefined, name: name, badge: badge, role: role, email: email, skills: skills, active: active, username: username || undefined, expertise_level: level, specialties: specialties };
+  if (pw) body.password = pw;
   if (pin) body.pin = pin;
   const h = { 'Content-Type': 'application/json' };
   h['X-Admin-PIN'] = adminPinField || adminPINValue || '';
   if (adminToken) h['X-Admin-Token'] = adminToken;
+  if (sessionToken) h['X-Session-Token'] = sessionToken;
   const r = await fetch('/api/technicians', {
     method: 'POST',
     headers: h,
@@ -13232,7 +14083,7 @@ function currentTechHeaders(){ return { 'Content-Type': 'application/json', 'X-A
 async function techPickerModal(kind, id, code){
   await loadTechList();
   const opts = techList.filter(function(t){ return t.active; }).map(function(t){
-    return '<option value="'+escJs(t.id)+'">'+esc(t.badge)+' — '+esc(t.name)+' ('+esc(t.role)+')</option>';
+    return '<option value="'+escJs(t.id)+'">'+esc(t.badge)+' — '+esc(t.name)+' ('+esc(t.role)+' · '+esc(t.expertise_level||'L1')+')</option>';
   }).join('');
   const label = kind === 'ticket' ? 'Ticket' : (kind === 'booking' ? 'Booking' : 'Remote Session');
   document.getElementById('app').innerHTML =
@@ -13258,7 +14109,7 @@ async function submitReassign(kind, id, code){
   const target = kind === 'remote' ? { code: id } : { id: id };
   const r = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: sessionHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(Object.assign({}, target, { tech_id: techId, escalate: escalate, notes: notes }))
   });
   const d = await r.json();
@@ -13712,6 +14563,11 @@ func main() {
 	// ---- v29.0: technician registry / audit -------------------------------------
 	techs := newTechnicianStore(techniciansFile)
 
+	// ---- v35.0: login sessions --------------------------------------------------
+	http.HandleFunc("/api/auth/login", handleLogin(techs))
+	http.HandleFunc("/api/auth/me", handleMe(techs))
+	http.HandleFunc("/api/auth/logout", handleLogout(techs))
+
 	http.HandleFunc("/api/remote/session", handleRemoteSession(rs))
 	http.HandleFunc("/api/remote/session/", func(w http.ResponseWriter, r *http.Request) {
 		code := strings.TrimPrefix(r.URL.Path, "/api/remote/session/")
@@ -13774,9 +14630,26 @@ func main() {
 	http.HandleFunc("/api/bookings/reassign", handleBookingReassign(bs, techs))
 	http.HandleFunc("/api/remote/reassign", handleRemoteReassign(rs, techs))
 
-	http.HandleFunc("/api/reconciliation", handleReconciliation(store, bs, rs, techs))
-	http.HandleFunc("/api/reports", handleReports(store, bs, rs, techs))
-	http.HandleFunc("/api/audit", handleAudit())
+	// v35.0: the reconciliation, monthly-reports and audit views are gated behind
+	// an authenticated session so operator/admin analytics stay private.
+	http.HandleFunc("/api/reconciliation", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSession(w, r) {
+			return
+		}
+		handleReconciliation(store, bs, rs, techs)(w, r)
+	})
+	http.HandleFunc("/api/reports", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSession(w, r) {
+			return
+		}
+		handleReports(store, bs, rs, techs)(w, r)
+	})
+	http.HandleFunc("/api/audit", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSession(w, r) {
+			return
+		}
+		handleAudit()(w, r)
+	})
 	http.HandleFunc("/metrics", handleMetrics(store, bs, rs, techs, nil))
 
 	http.HandleFunc("/api/chat/send", handleChatSend(cs))

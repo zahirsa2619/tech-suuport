@@ -17,8 +17,8 @@ import (
 // external dependencies.
 
 func TestVersionV34(t *testing.T) {
-	if APP_VERSION != "v34.0" {
-		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v34.0")
+	if APP_VERSION != "v35.0" {
+		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v35.0")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {
 		t.Errorf("htmlUI must keep the APP_VERSION placeholder for serve-time substitution")
