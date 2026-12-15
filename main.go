@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v36.0"
+const APP_VERSION = "v36.1"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -2968,6 +2968,8 @@ type diagnoseCandidate struct {
 type diagQuestion struct {
 	ID       string `json:"id"`
 	Text     string `json:"text"`
+	YesLabel string `json:"yes_label"`
+	NoLabel  string `json:"no_label"`
 	YesCount int    `json:"yes_count"`
 	NoCount  int    `json:"no_count"`
 }
@@ -2991,25 +2993,28 @@ type diagnoseStartResponse struct {
 // triage questions. Each predicate is evaluated against the remaining candidate
 // playbooks' combined text to count how many answer "yes" / "no".
 var diagQuestionLibrary = []diagQuestion{
-	{ID: "q_power", Text: "Is the device connected to mains power and are power LEDs or fans running?"},
-	{ID: "q_fans", Text: "Are the internal fans spinning or keyboard CapsLock/NumLock LEDs responding?"},
-	{ID: "q_post", Text: "Does the device show a manufacturer logo / BIOS POST screen briefly at power-on?"},
-	{ID: "q_external_display", Text: "Does an external monitor / cable swap show a picture where the built-in screen is blank?"},
-	{ID: "q_flashlight", Text: "Is there a barely-visible image when a flashlight is held to the screen (backlight problem)?"},
-	{ID: "q_os", Text: "Which operating system is installed — Windows, macOS, or Linux?"},
-	{ID: "q_network_link", Text: "Does a wired Ethernet link show a connected/link light where Wi-Fi is failing?"},
-	{ID: "q_wifi_lan", Text: "Does the issue appear only on Wi-Fi and not on a wired / Ethernet connection?"},
-	{ID: "q_recent_change", Text: "Did this start after a recent update, driver install, or hardware change?"},
-	{ID: "q_error_message", Text: "Is there an on-screen error message, or does the device fail silently / freeze?"},
-	{ID: "q_peripheral", Text: "Does the issue resolve when all USB peripherals / a dock are disconnected?"},
-	{ID: "q_sound_test", Text: "Do system sounds or a test print/BEEP work even though the reported symptom fails?"},
-	{ID: "q_boot_sound", Text: "Does the device boot to an OS login screen, or does it stop before fully booting?"},
-	{ID: "q_graphics_mode", Text: "Does the issue still occur in Safe Mode / a clean boot with minimal drivers?"},
-	{ID: "q_overheat", Text: "Is the device unusually hot, or does the failure follow heavy load / gaming?"},
-	{ID: "q_power_adapter", Text: "Is the supplied/brand charger being used, and does it charge the battery?"},
-	{ID: "q_audio_playback", Text: "Can you play any audio through speakers or headphones?"},
-	{ID: "q_print_test", Text: "Does a test page print when sent directly from the printer, or from another device?"},
-	{ID: "q_dock_usbc", Text: "Does the issue occur on the laptop screen but not through a USB-C / dock external display?"},
+	{ID: "q_power", Text: "Is the device connected to mains power?", YesLabel: "Yes, it's connected", NoLabel: "No, it's off / not connected"},
+	{ID: "q_fans", Text: "Are the internal fans spinning?", YesLabel: "Yes, fans are running", NoLabel: "No, fans are silent"},
+	{ID: "q_capslock_led", Text: "Does the keyboard CapsLock / NumLock LED respond when pressed?", YesLabel: "Yes, LEDs respond", NoLabel: "No, LEDs stay dark"},
+	{ID: "q_post", Text: "Does the device show a manufacturer logo / BIOS POST screen briefly at power-on?", YesLabel: "Yes, logo appears", NoLabel: "No, screen stays blank"},
+	{ID: "q_external_display", Text: "Does an external monitor / cable swap show a picture?", YesLabel: "Yes, external shows a picture", NoLabel: "No, external is blank too"},
+	{ID: "q_flashlight", Text: "Is there a barely-visible image when a flashlight is held to the screen?", YesLabel: "Yes, faint image visible", NoLabel: "No, screen stays completely dark"},
+	{ID: "q_os", Text: "Is the operating system installed?", YesLabel: "Yes, an OS is installed", NoLabel: "No / not sure"},
+	{ID: "q_network_link", Text: "Does a wired Ethernet link show a connected / link light?", YesLabel: "Yes, link is lit", NoLabel: "No, link stays off"},
+	{ID: "q_wifi_lan", Text: "Does the issue appear only on Wi-Fi and not on wired / Ethernet?", YesLabel: "Yes, only on Wi-Fi", NoLabel: "No, it affects wired too"},
+	{ID: "q_recent_change", Text: "Did this start after a recent update, driver install, or hardware change?", YesLabel: "Yes, after a recent change", NoLabel: "No, it's always done this"},
+	{ID: "q_error_message", Text: "Is there an on-screen error message?", YesLabel: "Yes, there's an error shown", NoLabel: "No, it fails silently / freezes"},
+	{ID: "q_peripheral", Text: "Does the issue resolve when all USB peripherals / a dock are disconnected?", YesLabel: "Yes, it resolves", NoLabel: "No, it persists"},
+	{ID: "q_sound_test", Text: "Do system sounds work?", YesLabel: "Yes, sounds play", NoLabel: "No, there's no sound"},
+	{ID: "q_print_test", Text: "Does a test page print directly from the printer's own panel?", YesLabel: "Yes, test page prints", NoLabel: "No, test page fails"},
+	{ID: "q_boot_sound", Text: "Does the device boot to an OS login screen?", YesLabel: "Yes, it reaches login", NoLabel: "No, it stops before fully booting"},
+	{ID: "q_graphics_mode", Text: "Does the issue still occur in Safe Mode / a clean boot with minimal drivers?", YesLabel: "Yes, still occurs", NoLabel: "No, it stops in Safe Mode"},
+	{ID: "q_overheat", Text: "Is the device unusually hot?", YesLabel: "Yes, it's hot", NoLabel: "No, it's normal temperature"},
+	{ID: "q_heavy_load", Text: "Does the failure follow heavy load / gaming?", YesLabel: "Yes, under heavy load", NoLabel: "No, it happens at idle too"},
+	{ID: "q_power_adapter", Text: "Is the supplied / brand charger being used?", YesLabel: "Yes, using the original charger", NoLabel: "No, using a third-party charger"},
+	{ID: "q_battery_charge", Text: "Does it charge the battery?", YesLabel: "Yes, battery charges", NoLabel: "No, battery won't charge"},
+	{ID: "q_audio_playback", Text: "Can you play any audio?", YesLabel: "Yes, audio plays", NoLabel: "No, no audio at all"},
+	{ID: "q_dock_usbc", Text: "Does the issue occur on the laptop screen but not through a USB-C / dock external display?", YesLabel: "Yes, only on laptop screen", NoLabel: "No, present on both"},
 }
 
 // diagKeywords binds a question id to the positive/negative keyword families
@@ -3020,6 +3025,7 @@ var diagKeywords = map[string]struct {
 }{
 	"q_power":            {yes: []string{"power led", "power light", "power on", "no power", "does not power", "won't power"}, no: []string{"power supply", "power cable", "battery"}},
 	"q_fans":             {yes: []string{"fan", "fans", "spinning"}, no: []string{"no display", "black screen", "dead"}},
+	"q_capslock_led":     {yes: []string{"capslock", "numlock", "keyboard led", "led respond"}, no: []string{"keyboard dead", "no led", "no beep"}},
 	"q_post":             {yes: []string{"post", "bios", "logo screen", "boot screen"}, no: []string{"boot loop", "no post"}},
 	"q_external_display": {yes: []string{"external monitor", "external display", "hdmi", "vga", "displayport", "cable"}, no: []string{"lcd", "panel", "backlight"}},
 	"q_flashlight":       {yes: []string{"backlight", "inverter", "panel"}, no: []string{"gpu", "driver", "resolution"}},
@@ -3033,7 +3039,9 @@ var diagKeywords = map[string]struct {
 	"q_boot_sound":       {yes: []string{"boot", "login", "bios", "post"}, no: []string{"black screen", "no display", "not booting"}},
 	"q_graphics_mode":    {yes: []string{"safe mode", "clean boot", "driver", "vga"}, no: []string{"panel", "backlight", "lcd"}},
 	"q_overheat":         {yes: []string{"overheat", "hot", "thermal", "temperature", "gpu"}, no: []string{"cool", "idle"}},
-	"q_power_adapter":    {yes: []string{"charger", "adapter", "battery", "charge"}, no: []string{"plugged", "mains"}},
+	"q_heavy_load":       {yes: []string{"load", "gaming", "high usage", "stress"}, no: []string{"idle", "cool"}},
+	"q_power_adapter":    {yes: []string{"charger", "adapter", "third-party", "replacement"}, no: []string{"original", "supplied"}},
+	"q_battery_charge":   {yes: []string{"battery", "charge", "charges"}, no: []string{"plugged", "mains"}},
 	"q_audio_playback":   {yes: []string{"audio", "sound", "speaker", "headphone"}, no: []string{"no sound", "no audio", "mute"}},
 	"q_print_test":       {yes: []string{"print", "printer", "queue"}, no: []string{"spooler", "driver", "install"}},
 	"q_dock_usbc":        {yes: []string{"usb-c", "usbc", "usb c", "dock", "thunderbolt"}, no: []string{"built-in", "laptop screen", "edp"}},
@@ -3227,7 +3235,7 @@ func diagExtractNodeQuestions(pool []Tree) []diagQuestion {
 // to avoid dead questions that would exclude zero playbooks. It evaluates the
 // built-in library then the dynamic node questions. An empty result (and thus a
 // nil NextQuestion) marks the diagnosis as resource complete.
-func diagNextQuestion(pool []Tree, answered map[string]bool) *diagQuestion {
+func diagNextQuestion(pool []Tree, answered map[string]bool, blankScreen bool) *diagQuestion {
 	best := (*diagQuestion)(nil)
 	bestSplit := -1
 	consider := func(q diagQuestion) {
@@ -3248,6 +3256,12 @@ func diagNextQuestion(pool []Tree, answered map[string]bool) *diagQuestion {
 		}
 	}
 	for _, q := range diagQuestionLibrary {
+		// Context-aware suppression: for a blank-screen symptom the technician
+		// cannot see any on-screen UI, so skip questions about visible error
+		// messages or UI freezing and push physical/display questions first.
+		if blankScreen && diagSuppressOnBlankScreen(q.ID, q.Text) {
+			continue
+		}
 		// Compute the split against the current pool so counts stay fresh.
 		yx, nx := diagPoolCounts(pool, q.ID)
 		q.YesCount = yx
@@ -3258,6 +3272,36 @@ func diagNextQuestion(pool []Tree, answered map[string]bool) *diagQuestion {
 		consider(q)
 	}
 	return best
+}
+
+// diagIsBlankScreen reports whether the initial symptom query strongly implies a
+// blank/unlit screen where no on-screen message or UI could be visible.
+func diagIsBlankScreen(query string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	for _, term := range []string{
+		"no display", "black screen", "blank screen", "no signal", "monitor off",
+	} {
+		if strings.Contains(q, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// diagSuppressOnBlankScreen reports whether a triage question touches on-screen
+// error messages or UI freezing and should be suppressed for blank-screen
+// symptoms where that information is unknowable at first.
+func diagSuppressOnBlankScreen(id, text string) bool {
+	if id == "q_error_message" {
+		return true
+	}
+	t := strings.ToLower(text)
+	for _, kw := range []string{"on-screen error", "frozen", "freeze", "hangs", "freezing"} {
+		if strings.Contains(t, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // diagPoolCounts counts how many playbooks in pool answer "yes" vs "no" to the
@@ -3387,7 +3431,7 @@ func (resp *diagnoseStartResponse) stopWhenDone(pool []Tree) {
 	for _, a := range resp.History {
 		answered[a.QuestionID] = true
 	}
-	next := diagNextQuestion(pool, answered)
+	next := diagNextQuestion(pool, answered, diagIsBlankScreen(resp.Query))
 	if next == nil || len(pool) <= 3 {
 		resp.Done = true
 		resp.NextQuestion = nil
@@ -10332,8 +10376,8 @@ function renderDiagnosisPanel() {
       '<div class="diag-q">' + esc(nq.text) + '</div>' +
       '<div class="muted" style="font-size:0.78rem;margin:0.25rem 0 0.6rem">Info-gain: best next question &middot; ' + nq.yes_count + ' vs ' + nq.no_count + ' split</div>' +
       '<div class="diag-actions">' +
-        '<button class="diag-btn diag-yes" onmouseenter="diagPreviewBranch(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'yes\')" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'yes\')">&#9989; YES</button>' +
-        '<button class="diag-btn diag-no" onmouseenter="diagPreviewBranch(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'no\')" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'no\')">&#10060; NO</button>' +
+        '<button class="diag-btn diag-yes" onmouseenter="diagPreviewBranch(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'yes\')" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'yes\')">&#9989; ' + (nq.yes_label || 'YES') + '</button>' +
+        '<button class="diag-btn diag-no" onmouseenter="diagPreviewBranch(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'no\')" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'no\')">&#10060; ' + (nq.no_label || 'NO') + '</button>' +
         '<button class="diag-btn diag-skip" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'skip\')">&#9193; Skip / Unknown</button>' +
       '</div>' +
       '<div id="diag-preview" class="diag-preview"></div>' +
@@ -10453,7 +10497,7 @@ async function diagPreviewBranch(qid, qtext, branch){
     const nd = await r.json();
     if (r.status !== 200 || !nd) return;
     const box = document.getElementById('diag-preview');
-    if (box) box.innerHTML = '<div class="diag-preview-inner">If <b>' + esc(qtext) + '</b> = <b>' + branch.toUpperCase() + '</b> &rarr; ' + (nd.remaining_count || 0) + ' kept, ' + (nd.excluded_last_step || 0) + ' excluded.</div>';
+    if (box) box.innerHTML = '<div class="diag-preview-inner">If <b>' + branch.toUpperCase() + '</b> &rarr; ' + (nd.remaining_count || 0) + ' candidate' + ((nd.remaining_count||0) === 1 ? '' : 's') + ' remain.</div>';
   } catch(e){}
 }
 

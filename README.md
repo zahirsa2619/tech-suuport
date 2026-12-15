@@ -1,6 +1,8 @@
-ZAHIR IT Support Centre — Offline IT Operations Command Center (v36.0)
+ZAHIR IT Support Centre — Offline IT Operations Command Center (v36.1)
 
 > **New Server Setup?** See the complete [Installation & Deployment Guide](INSTALL.md).
+
+**v36.1** is a context-aware diagnostics precision patch on the v36.0 Guided Diagnosis engine. For a blank-screen symptom ("no display", "black screen", "blank screen", "no signal", "monitor off") the engine now **suppresses questions about visible on-screen error messages or UI freezing** — the technician literally cannot see a UI — and prioritises physical power/LED checks, external monitor/dock isolation, OS platform and VDI/RDP questions first, so the funnel starts on actionable hardware signals. The wizard's live hovering preview helper text is also cleaned up: the confusing **`= NO -> X kept, Y excluded`** phrasing is replaced with a clear **Yes/No outcome label** (`If YES → N candidates remain`), so technicians see only unambiguous answer outcomes. Everything remains **zero external Go dependencies**, fully **air-gapped**, and the footer is preserved (`TS @by Zahir Shah`).
 
 A fast, zero-dependency IT Troubleshooting, Field Dispatch & Ticketing Command Center built in pure Go (stdlib only) and grounded in the CompTIA Tech+ 6-Step Troubleshooting Methodology.
 Designed to run 24/7 as a lightweight Linux web service (http://<SERVER_IP>:8080) — and now optionally exposed **online over HTTPS** — and cross-compiled into a single-file portable Windows executable (IT_Troubleshooter_Portable.exe) with 20,012 validated L1, L2, and L3 playbooks baked directly into the binary.
