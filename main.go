@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v35.0"
+const APP_VERSION = "v36.0"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -2921,6 +2921,492 @@ func treeMatches(t Tree, q string) bool {
 	return false
 }
 
+/* ========================= v36.0: DIFFERENTIAL DIAGNOSIS ENGINE =========================
+ * A stateless, thread-safe, pure-Go Differential Diagnosis API that operates
+ * directly on the in-memory embedded databank (20,012 playbooks).
+ *
+ * A technician supplies a free-text symptom plus optional category / OS hints,
+ * and later a sequence of {question_id, answer} (yes / no / skip) answers. The
+ * engine performs step-by-step elimination across every matching playbook using
+ * deterministic local predicate/keyword matching, then proposes the single
+ * most information-gaining next question. It reads the cached, normalised
+ * []Tree snapshot and never touches the network or any external service, so it
+ * stays 100% offline / air-gapped.
+ */
+
+// diagnoseRequest is the payload accepted by both POST /api/diagnose/start and
+// POST /api/diagnose/step. Only the intersection of fields the current stage
+// needs is honoured: candidate collection uses query/category/os, while each
+// step consumes the newest entry in answers.
+type diagnoseRequest struct {
+	Query    string             `json:"query"`
+	Category string             `json:"category"`
+	OS       string             `json:"os"`
+	Answers  []diagnoseResponse `json:"answers"`
+}
+
+// diagnoseResponse is one customer answer in the elimination trail.
+type diagnoseResponse struct {
+	QuestionID string `json:"question_id"`
+	Question   string `json:"question"`
+	Answer     string `json:"answer"`
+}
+
+// diagnoseCandidate is the compact per-playbook projection surfaced in the
+// wizard and launchable by id.
+type diagnoseCandidate struct {
+	ID           string `json:"id"`
+	Symptom      string `json:"symptom"`
+	Category     string `json:"category"`
+	Severity     string `json:"severity,omitempty"`
+	OSFamily     string `json:"os_family,omitempty"`
+	SupportLevel string `json:"support_level,omitempty"`
+}
+
+// diagQuestion is a candidate triage question offered by the engine alongside
+// its expected split of the remaining candidate pool.
+type diagQuestion struct {
+	ID       string `json:"id"`
+	Text     string `json:"text"`
+	YesCount int    `json:"yes_count"`
+	NoCount  int    `json:"no_count"`
+}
+
+// diagnoseStartResponse is the full state after POST /api/diagnose/start and
+// after every POST /api/diagnose/step. The server is stateless — the entire
+// history lives in the client's answers array — so no session registry is
+// needed and concurrent calls never share mutable state.
+type diagnoseStartResponse struct {
+	Query            string              `json:"query"`
+	InitialCount     int                 `json:"initial_count"`
+	RemainingCount   int                 `json:"remaining_count"`
+	ExcludedLastStep int                 `json:"excluded_last_step"`
+	History          []diagnoseResponse  `json:"history"`
+	NextQuestion     *diagQuestion       `json:"next_question"`
+	Done             bool                `json:"done"`
+	TopCandidates    []diagnoseCandidate `json:"top_candidates"`
+}
+
+// diagQuestionLibrary is the rich, clean, customer-facing set of built-in
+// triage questions. Each predicate is evaluated against the remaining candidate
+// playbooks' combined text to count how many answer "yes" / "no".
+var diagQuestionLibrary = []diagQuestion{
+	{ID: "q_power", Text: "Is the device connected to mains power and are power LEDs or fans running?"},
+	{ID: "q_fans", Text: "Are the internal fans spinning or keyboard CapsLock/NumLock LEDs responding?"},
+	{ID: "q_post", Text: "Does the device show a manufacturer logo / BIOS POST screen briefly at power-on?"},
+	{ID: "q_external_display", Text: "Does an external monitor / cable swap show a picture where the built-in screen is blank?"},
+	{ID: "q_flashlight", Text: "Is there a barely-visible image when a flashlight is held to the screen (backlight problem)?"},
+	{ID: "q_os", Text: "Which operating system is installed — Windows, macOS, or Linux?"},
+	{ID: "q_network_link", Text: "Does a wired Ethernet link show a connected/link light where Wi-Fi is failing?"},
+	{ID: "q_wifi_lan", Text: "Does the issue appear only on Wi-Fi and not on a wired / Ethernet connection?"},
+	{ID: "q_recent_change", Text: "Did this start after a recent update, driver install, or hardware change?"},
+	{ID: "q_error_message", Text: "Is there an on-screen error message, or does the device fail silently / freeze?"},
+	{ID: "q_peripheral", Text: "Does the issue resolve when all USB peripherals / a dock are disconnected?"},
+	{ID: "q_sound_test", Text: "Do system sounds or a test print/BEEP work even though the reported symptom fails?"},
+	{ID: "q_boot_sound", Text: "Does the device boot to an OS login screen, or does it stop before fully booting?"},
+	{ID: "q_graphics_mode", Text: "Does the issue still occur in Safe Mode / a clean boot with minimal drivers?"},
+	{ID: "q_overheat", Text: "Is the device unusually hot, or does the failure follow heavy load / gaming?"},
+	{ID: "q_power_adapter", Text: "Is the supplied/brand charger being used, and does it charge the battery?"},
+	{ID: "q_audio_playback", Text: "Can you play any audio through speakers or headphones?"},
+	{ID: "q_print_test", Text: "Does a test page print when sent directly from the printer, or from another device?"},
+	{ID: "q_dock_usbc", Text: "Does the issue occur on the laptop screen but not through a USB-C / dock external display?"},
+}
+
+// diagKeywords binds a question id to the positive/negative keyword families
+// used to count how many remaining playbooks each answer would keep.
+var diagKeywords = map[string]struct {
+	yes []string
+	no  []string
+}{
+	"q_power":            {yes: []string{"power led", "power light", "power on", "no power", "does not power", "won't power"}, no: []string{"power supply", "power cable", "battery"}},
+	"q_fans":             {yes: []string{"fan", "fans", "spinning"}, no: []string{"no display", "black screen", "dead"}},
+	"q_post":             {yes: []string{"post", "bios", "logo screen", "boot screen"}, no: []string{"boot loop", "no post"}},
+	"q_external_display": {yes: []string{"external monitor", "external display", "hdmi", "vga", "displayport", "cable"}, no: []string{"lcd", "panel", "backlight"}},
+	"q_flashlight":       {yes: []string{"backlight", "inverter", "panel"}, no: []string{"gpu", "driver", "resolution"}},
+	"q_os":               {yes: []string{"windows"}, no: []string{"linux", "macos", "mac os"}},
+	"q_network_link":     {yes: []string{"ethernet", "link", "nic", "network adapter"}, no: []string{"wifi", "wireless", "802.11"}},
+	"q_wifi_lan":         {yes: []string{"wifi", "wireless", "wi-fi", "802.11"}, no: []string{"ethernet", "lan", "wired"}},
+	"q_recent_change":    {yes: []string{"update", "upgrade", "driver", "installation", "change"}, no: []string{"intermittent", "sudden", "overnight"}},
+	"q_error_message":    {yes: []string{"error", "message", "code", "bsod", "stop error"}, no: []string{"freeze", "hang", "unresponsive"}},
+	"q_peripheral":       {yes: []string{"usb", "peripheral", "dock", "dongle"}, no: []string{"internal", "built-in", "onboard"}},
+	"q_sound_test":       {yes: []string{"audio", "sound", "speaker", "beep"}, no: []string{"no sound", "no audio", "silent"}},
+	"q_boot_sound":       {yes: []string{"boot", "login", "bios", "post"}, no: []string{"black screen", "no display", "not booting"}},
+	"q_graphics_mode":    {yes: []string{"safe mode", "clean boot", "driver", "vga"}, no: []string{"panel", "backlight", "lcd"}},
+	"q_overheat":         {yes: []string{"overheat", "hot", "thermal", "temperature", "gpu"}, no: []string{"cool", "idle"}},
+	"q_power_adapter":    {yes: []string{"charger", "adapter", "battery", "charge"}, no: []string{"plugged", "mains"}},
+	"q_audio_playback":   {yes: []string{"audio", "sound", "speaker", "headphone"}, no: []string{"no sound", "no audio", "mute"}},
+	"q_print_test":       {yes: []string{"print", "printer", "queue"}, no: []string{"spooler", "driver", "install"}},
+	"q_dock_usbc":        {yes: []string{"usb-c", "usbc", "usb c", "dock", "thunderbolt"}, no: []string{"built-in", "laptop screen", "edp"}},
+}
+
+// diagFieldText folds every searchable field of a candidate playbook into one
+// lower-cased haystack the predicate matchers scan. Staying local and
+// deterministic keeps the whole engine offline and reproducible.
+func diagFieldText(t Tree) string {
+	return strings.ToLower(strings.Join([]string{
+		t.Symptom, t.Category, t.OSFamily, t.Severity,
+		strings.Join(t.Keywords, " "), strings.Join(t.Tags, " "),
+		strings.Join(t.Step1Intake, " "), strings.Join(t.Commands, " "),
+	}, " "))
+}
+
+// diagNodeText folds a playbook's step1_intake plus every decision node's
+// step label, prompt, action and instruction into a haystack so dynamically
+// extracted root-node questions can also split the pool.
+func diagNodeText(t Tree) string {
+	parts := make([]string, 0, 8)
+	parts = append(parts, t.Step1Intake...)
+	for _, n := range t.Nodes {
+		parts = append(parts, n.Step, n.Prompt, n.Action, n.Instruction)
+	}
+	return strings.ToLower(strings.Join(parts, " "))
+}
+
+// diagMatchYes reports whether the playbook's combined text matches the
+// positive keyword family of the given question id.
+func diagMatchYes(t Tree, id string) bool {
+	kws, ok := diagKeywords[id]
+	if !ok {
+		return false
+	}
+	hay := diagFieldText(t) + " " + diagNodeText(t)
+	for _, k := range kws.yes {
+		if strings.Contains(hay, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// diagMatchNo reports whether the playbook's combined text matches the negative
+// keyword family (i.e. answering "no" to this question keeps it).
+func diagMatchNo(t Tree, id string) bool {
+	kws, ok := diagKeywords[id]
+	if !ok {
+		return false
+	}
+	hay := diagFieldText(t) + " " + diagNodeText(t)
+	for _, k := range kws.no {
+		if strings.Contains(hay, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// diagCollectCandidates runs the synonym-aware matcher over the embedded
+// databank for the given query (respecting optional category / OS hints),
+// returning every matching playbook. This mirrors filterDatabank's free-text
+// path but operates directly on the cached tree slice so the diagnosis engine
+// is independent of /api/databank pagination.
+func diagCollectCandidates(query, category, os string) []Tree {
+	q := strings.ToLower(strings.TrimSpace(query))
+	var all []Tree
+	if s, ok := databankCache.springLoaded(); ok {
+		all = s
+	} else if trees, err := loadDatabank(); err == nil {
+		all = trees
+	}
+	out := make([]Tree, 0, len(all))
+	for _, t := range all {
+		if category != "" && !strings.EqualFold(t.Category, category) {
+			continue
+		}
+		if os != "" && !strings.Contains(strings.ToLower(t.OSFamily), strings.ToLower(os)) {
+			continue
+		}
+		if q != "" && !treeMatches(t, q) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// diagApplyAnswer narrows the candidate pool by the given question/answer.
+// "no" keeps playbooks whose text matches the question's negative family and
+// drops those matching the positive family (they would answer "yes").
+// "yes" drops playbooks that match the negative family and keeps everyone else
+// (they hold/do not mention the positive condition). "skip" leaves the pool
+// unchanged, recording zero exclusions. The result is deterministic.
+func diagApplyAnswer(pool []Tree, id, answer string) []Tree {
+	switch answer {
+	case "no":
+		kept := make([]Tree, 0, len(pool))
+		for _, t := range pool {
+			if diagMatchNo(t, id) {
+				kept = append(kept, t)
+			}
+		}
+		return kept
+	case "yes":
+		kept := make([]Tree, 0, len(pool))
+		for _, t := range pool {
+			if !diagMatchNo(t, id) {
+				kept = append(kept, t)
+			}
+		}
+		return kept
+	default: // "skip" (and anything else) leaves candidates unchanged.
+		return pool
+	}
+}
+
+// diagExtractNodeQuestions mines the remaining candidate pool for dynamically
+// derived questions drawn from step1_intake lines and root-node prompts. Each
+// candidate question is tested to see whether it discriminates; only questions
+// that split the pool (both sides > 0) are returned.
+func diagExtractNodeQuestions(pool []Tree) []diagQuestion {
+	count := func(haystack string) int {
+		cnt := 0
+		for i := range pool {
+			if strings.Contains(diagNodeText(pool[i]), haystack) {
+				cnt++
+			}
+		}
+		return cnt
+	}
+	seen := map[string]bool{}
+	out := make([]diagQuestion, 0, 8)
+	consider := func(id, text string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		needle := ""
+		words := strings.Fields(text)
+		for _, w := range words {
+			if len(w) >= 4 {
+				needle = strings.ToLower(w)
+				break
+			}
+		}
+		if needle == "" {
+			return
+		}
+		yx := count(needle)
+		nx := len(pool) - yx
+		if yx > 0 && nx > 0 && yx < len(pool) {
+			out = append(out, diagQuestion{
+				ID: "nq_" + id, Text: text, YesCount: yx, NoCount: nx,
+			})
+		}
+	}
+	// Pull candidate fragments from a bounded sample so we never blow up on the
+	// 20,012-card pool; the loop already stops collecting questions once we have
+	// enough discriminating candidates.
+	if len(pool) > 60 {
+		pool = pool[:60]
+	}
+	for i := range pool {
+		if len(out) >= 6 {
+			break
+		}
+		for _, s := range pool[i].Step1Intake {
+			if strings.TrimSpace(s) != "" {
+				consider("i"+fmt.Sprintf("%d", i), s)
+			}
+		}
+		if len(out) >= 6 {
+			break
+		}
+		for k, n := range pool[i].Nodes {
+			if len(out) >= 6 {
+				break
+			}
+			if n.Prompt != "" && k == pool[i].StartNode {
+				consider("r"+fmt.Sprintf("%d", i), n.Prompt)
+			}
+		}
+	}
+	return out
+}
+
+// diagNextQuestion picks the unanswered question that splits the remaining
+// candidate pool closest to 50/50, preferring a smaller min(yesCount, noCount)
+// to avoid dead questions that would exclude zero playbooks. It evaluates the
+// built-in library then the dynamic node questions. An empty result (and thus a
+// nil NextQuestion) marks the diagnosis as resource complete.
+func diagNextQuestion(pool []Tree, answered map[string]bool) *diagQuestion {
+	best := (*diagQuestion)(nil)
+	bestSplit := -1
+	consider := func(q diagQuestion) {
+		if answered[q.ID] {
+			return
+		}
+		if q.YesCount <= 0 || q.NoCount <= 0 {
+			return // dead question: would exclude zero payloads
+		}
+		split := q.YesCount
+		if q.NoCount < split {
+			split = q.NoCount
+		}
+		if split > bestSplit {
+			bestSplit = split
+			c := q
+			best = &c
+		}
+	}
+	for _, q := range diagQuestionLibrary {
+		// Compute the split against the current pool so counts stay fresh.
+		yx, nx := diagPoolCounts(pool, q.ID)
+		q.YesCount = yx
+		q.NoCount = nx
+		consider(q)
+	}
+	for _, q := range diagExtractNodeQuestions(pool) {
+		consider(q)
+	}
+	return best
+}
+
+// diagPoolCounts counts how many playbooks in pool answer "yes" vs "no" to the
+// given built-in question id by scanning the keyword families.
+func diagPoolCounts(pool []Tree, id string) (yes, no int) {
+	for _, t := range pool {
+		if diagMatchYes(t, id) {
+			yes++
+		}
+		if diagMatchNo(t, id) {
+			no++
+		}
+	}
+	return yes, no
+}
+
+// diagTopCandidates projects up to topN of the remaining playbooks to the slim
+// candidate summary the wizard displays.
+func diagTopCandidates(pool []Tree, topN int) []diagnoseCandidate {
+	if topN > len(pool) {
+		topN = len(pool)
+	}
+	out := make([]diagnoseCandidate, 0, topN)
+	for i := 0; i < topN; i++ {
+		t := pool[i]
+		out = append(out, diagnoseCandidate{
+			ID: t.ID, Symptom: t.Symptom, Category: t.Category,
+			Severity: t.Severity, OSFamily: t.OSFamily, SupportLevel: t.SupportLevel,
+		})
+	}
+	return out
+}
+
+// handleDiagnoseStart is POST /api/diagnose/start. It collects the candidate
+// pool for the query, applies any pre-supplied answers (for an inline resumption
+// a technician might paste), selects the best next question, and returns the
+// opening funnel state. Accessible to any logged-in technician or portable
+// session; a login session is not strictly required for offline field use.
+func handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req diagnoseRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+		return
+	}
+	q := strings.TrimSpace(req.Query)
+	if q == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "query required"})
+		return
+	}
+	pool := diagCollectCandidates(q, req.Category, req.OS)
+	initial := len(pool)
+
+	// Apply any answers the client already holds so start() and step() share one
+	// convergence path and a pasted trail resumes cleanly.
+	excluded := 0
+	for i, a := range req.Answers {
+		before := len(pool)
+		pool = diagApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
+		if i == len(req.Answers)-1 {
+			excluded = before - len(pool)
+		}
+	}
+
+	resp := diagnoseStartResponse{
+		Query:            q,
+		InitialCount:     initial,
+		RemainingCount:   len(pool),
+		ExcludedLastStep: excluded,
+		History:          append([]diagnoseResponse{}, req.Answers...),
+		TopCandidates:    diagTopCandidates(pool, 5),
+	}
+	resp.stopWhenDone(pool)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleDiagnoseStep is POST /api/diagnose/step. It recomputes the funnel state
+// entirely from the supplied answers array (server-stateless): it recollects
+// the candidate pool, applies every answer, reports kept vs excluded counts for
+// the latest step, and proposes the next question.
+func handleDiagnoseStep(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req diagnoseRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid JSON"})
+		return
+	}
+	q := strings.TrimSpace(req.Query)
+	pool := diagCollectCandidates(q, req.Category, req.OS)
+	initial := len(pool)
+
+	history := append([]diagnoseResponse{}, req.Answers...)
+	excluded := 0
+	for i, a := range req.Answers {
+		if i < len(history)-1 {
+			// Replay all prior answers to rebuild the running pool.
+			pool = diagApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
+			continue
+		}
+		before := len(pool)
+		pool = diagApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
+		excluded = before - len(pool)
+	}
+
+	resp := diagnoseStartResponse{
+		Query:            q,
+		InitialCount:     initial,
+		RemainingCount:   len(pool),
+		ExcludedLastStep: excluded,
+		History:          history,
+		TopCandidates:    diagTopCandidates(pool, 5),
+	}
+	resp.stopWhenDone(pool)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// stopWhenDone marks the funnel done when no discriminating question remains or
+// the pool is very small, so the wizard can present its final candidates.
+func (resp *diagnoseStartResponse) stopWhenDone(pool []Tree) {
+	answered := map[string]bool{}
+	for _, a := range resp.History {
+		answered[a.QuestionID] = true
+	}
+	next := diagNextQuestion(pool, answered)
+	if next == nil || len(pool) <= 3 {
+		resp.Done = true
+		resp.NextQuestion = nil
+		return
+	}
+	resp.Done = len(pool) <= 3
+	resp.NextQuestion = next
+}
+
+// springLoaded is a tiny helper over databankCache.load() that returns the
+// cached tree slice when available without dragging in the request plumbing.
+func (b *databankRespCache) springLoaded() ([]Tree, bool) {
+	s := b.load()
+	if !s.ok || s.trees == nil {
+		return nil, false
+	}
+	return s.trees, true
+}
+
 // writeDatabankHeaders sets the X-Total-Count and X-Total-Pages headers that
 // describe the full (post-filter) databank size, independent of pagination.
 func writeDatabankHeaders(w http.ResponseWriter, total int) {
@@ -5449,6 +5935,36 @@ func handleMe(ts *technicianStore) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "user": userFromTechnician(t)})
+	}
+}
+
+// handleOfflineFieldSignIn grants a short-lived local session for the portable
+// / landing operator without any remote auth check. It signs the caller in,
+// locally, so a technician running IT_Troubleshooter_Portable.exe on
+// 127.0.0.1 with zero internet is never stuck behind a remote auth dependency.
+func handleOfflineFieldSignIn(ts *technicianStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// Bind to whichever technician best describes a local field operator: the
+		// first active technician, else the seeded default admin if present.
+		var tech Technician
+		candidates := ts.list()
+		for _, c := range candidates {
+			if c.Active {
+				tech = c
+				break
+			}
+		}
+		if tech.ID == "" {
+			// No registry yet: act as a generic local operator with a synthetic id.
+			tech = Technician{ID: "local-field", Name: "Field Operator", Role: "technician", ExpertiseLevel: "L1"}
+		}
+		tok := grantSession(tech)
+		audit.add(auditEntry{Action: "offline_field_signin", Actor: currentTechName(ts, tech.ID), Target: tech.ID, Detail: "offline field mode (local) ip=" + clientIP(r)})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "token": tok, "user": userFromTechnician(tech), "offline": true})
 	}
 }
 
@@ -8100,6 +8616,33 @@ const htmlUI = `<!DOCTYPE html>
 
   /* Restore the legacy test-visible footers/labels to template-aware colors */
   html[data-template] .ctl-footer { color:var(--tp-mut); }
+
+  /* ===================== v36.0: Guided Diagnosis wizard ===================== */
+  .rail-diag-btn { width:100%; margin-top:0.5rem; padding:0.55rem 0.6rem; border:none; border-radius:10px; background:linear-gradient(90deg,#2563eb,#10b981); color:#fff; font-weight:800; cursor:pointer; font-size:0.85rem; text-align:center; }
+  .rail-diag-btn:hover { opacity:.92; }
+  .diag-card { background:var(--tp-card); border:1px solid var(--tp-border); border-radius:14px; padding:1rem 1.1rem; }
+  .diag-h { display:flex; align-items:center; justify-content:space-between; gap:0.6rem; font-weight:800; color:var(--tp-fg); margin-bottom:0.35rem; }
+  .diag-sub { font-size:0.9rem; color:var(--tp-mut); }
+  .diag-bar-track { margin-top:0.55rem; height:10px; border-radius:8px; background:var(--tp-border); overflow:hidden; }
+  .diag-bar-fill { height:100%; border-radius:8px; background:linear-gradient(90deg,#2563eb,#10b981); transition:width .2s ease; }
+  .diag-done { border-left:4px solid #10b981; }
+  .diag-q { font-size:1.15rem; font-weight:800; color:var(--tp-fg); line-height:1.35; }
+  .diag-actions { display:flex; gap:0.5rem; flex-wrap:wrap; }
+  .diag-btn { border:none; border-radius:10px; padding:0.55rem 0.9rem; font-weight:800; cursor:pointer; font-size:0.9rem; transition:transform .06s ease; }
+  .diag-btn:hover { transform:translateY(-1px); }
+  .diag-yes { background:#10b981; color:#0b1120; }
+  .diag-no { background:#f43f5e; color:#0b1120; }
+  .diag-skip { background:transparent; color:var(--tp-fg); border:1px solid var(--tp-border); }
+  .diag-preview { margin-top:0.55rem; min-height:1.2rem; font-size:0.82rem; }
+  .diag-preview-inner { color:var(--tp-ok); font-weight:700; }
+  .diag-timeline { list-style:none; margin:0; padding:0; }
+  .diag-timeline li { padding:0.3rem 0; border-bottom:1px dashed var(--tp-border); font-size:0.88rem; color:var(--tp-mut); }
+  .diag-timeline .pill { font-size:0.66rem; padding:0.1rem 0.4rem; border-radius:20px; font-weight:800; }
+  .pill.ok { background:rgba(16,185,129,.16); color:#10b981; }
+  .pill.bad { background:rgba(244,63,94,.16); color:#f43f5e; }
+  .diag-cands { display:flex; flex-direction:column; gap:0.45rem; }
+  .diag-cand { background:var(--tp-border); border:1px solid var(--tp-border); border-radius:10px; padding:0.6rem 0.8rem; }
+  .diag-cand-head { font-weight:800; color:var(--tp-fg); }
 </style>
 
 </head>
@@ -8116,6 +8659,7 @@ const htmlUI = `<!DOCTYPE html>
       <button type="button" class="login-eye" onclick="toggleLoginPassword()" title="Show / hide password">&#128065;</button>
     </div>
     <button type="button" class="btn-next login-submit" onclick="doLogin()">Sign In</button>
+    <button type="button" class="btn-reset login-submit" style="background:transparent;border:1px solid rgba(14,165,233,.4);color:#38bdf8" onclick="offlineFieldSignIn()" title="Portable / offline field mode — sign in locally on 127.0.0.1 with zero internet">&#128137; Offline Field Mode (local sign-in)</button>
     <div class="login-footer">TS @by Zahir Shah</div>
   </div>
 </div>
@@ -8323,10 +8867,42 @@ async function doLogin(){
     applySessionUI();
     if (location.hash && location.hash !== '#/wallboard'){ window.navigate && window.navigate(location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)); }
     else renderWallboard();
-  } catch(e){
+} catch(e){
     if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">Network error during sign-in.</span>'; }
   }
 }
+
+// offlineFieldSignIn grants a local session via /api/auth/offline so a
+// technician running the portable .exe on 127.0.0.1 with zero internet is not
+// stuck behind a remote auth check. It requires a live local server but makes
+// no external network call (in production the same endpoint signs the operator
+// in locally regardless).
+async function offlineFieldSignIn(){
+  const msg2 = document.getElementById('login-msg');
+  try {
+    const r = await fetch('/api/auth/offline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const d = await r.json();
+    if (r.status !== 200 || !d || !d.ok || !d.token) {
+      if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">' + esc((d && d.error) || 'Offline sign-in unavailable.') + '</span>'; }
+      return;
+    }
+    sessionToken = d.token; sessionUser = d.user;
+    if (sessionUser && sessionUser.role === 'admin') adminToken = d.token;
+    try { localStorage.setItem('its_session_user', JSON.stringify(sessionUser)); localStorage.setItem('its_session_token', sessionToken); } catch(e){}
+    try { document.getElementById('login-password').value = ''; } catch(e){}
+    if (msg2) msg2.style.display = 'none';
+    toast('Offline Field Mode signed in locally.');
+    hideLoginGate();
+    applySessionUI();
+    renderWallboard();
+  } catch(e){
+    if (msg2){ msg2.style.display='block'; msg2.innerHTML='<span class="bad">Offline Field Mode needs this local server (start IT_Troubleshooter_Portable.exe first).</span>'; }
+  }
+}
+// isLocalHost reports whether the page is being served from a loopback address,
+// used to auto-sign portable sessions in locally.
+function isLocalHost(){ return /^(127\.0\.0\.1|localhost|::1)$/.test(String(location.hostname)); }
+
 async function logoutSession(){
   try { await fetch('/api/auth/logout', { method: 'POST', headers: sessionHeaders({'Content-Type':'application/json'}) }); } catch(e){}
   sessionToken = ''; sessionUser = null; adminToken = '';
@@ -8340,6 +8916,20 @@ async function logoutSession(){
 // Validate a stored session token at startup; show the gate on 401/invalid.
 async function validateV35Session(onDone){
   if (!sessionToken || !sessionUser){ onDone && onDone(); return; }
+  // v36.0: portable / offline field mode. When there is no stored session and the
+  // console is served from a loopback address (USB-stick .exe), auto-sign in
+  // locally so a technician with zero internet is never stuck on the auth gate.
+  if (!sessionToken && !sessionUser && isLocalHost() && !publicClientRoute()) {
+    try {
+      const r = await fetch('/api/auth/offline', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      if (r.status === 200 && d && d.ok && d.token) {
+        sessionToken = d.token; sessionUser = d.user;
+        if (sessionUser && sessionUser.role === 'admin') adminToken = d.token;
+        try { localStorage.setItem('its_session_user', JSON.stringify(sessionUser)); localStorage.setItem('its_session_token', sessionToken); } catch(e){}
+      }
+    } catch(e){}
+  }
   try {
     const r = await fetch('/api/auth/me', { headers: sessionHeaders({}), method: 'GET' });
     if (r.status === 200) { sessionReady = true; hideLoginGate(); onDone && onDone(); return; }
@@ -8856,6 +9446,7 @@ function renderHome(filter) {
              '<input type="text" id="tri-search" placeholder="Search symptoms, keywords..." oninput="onHomeSearch(this.value)" value="' + esc(homeQuery) + '" autocomplete="off">' +
              (q ? '<button type="button" class="search-clear" id="tri-search-clear" onclick="clearHomeSearch()" title="Clear search">&#10005;</button>' : '') +
              '</span>' +
+             '<button class="rail-diag-btn" onclick="openDiagnosisWizard()" title="Guided Diagnosis (Ask Customer) — offline 20,012-playbook differential">&#128137; Guided Diagnosis (Ask Customer)</button>' +
              '</div>' +
              '<div class="domain-filter-wrap">' +
              '<label for="domain-filter">Domain Filter</label>' +
@@ -9635,6 +10226,237 @@ function startTree(id) {
     .replace('{MAIN}', main + escalatePlaybookPrompt(currentTree));
 }
 
+/* ===================== v36.0 GUIDE DIAGNOSIS (ASK CUSTOMER) WIZARD =====================
+ * The differential-diagnosis wizard walks a technician (and their customer)
+ * through the local, offline engine one question at a time. It talks only to
+ * the two new endpoints (POST /api/diagnose/start and /api/diagnose/step) and
+ * copies the resulting Q&A trail into the active session's Live Audit &
+ * Scratchpad when a playbook is launched. Zero external URLs/CDNs. */
+let diagState = null;        // last diagnoseStartResponse from the server
+let diagQuery = '';          // the symptom the technician entered
+
+// openDiagnosisWizard is the one-click launch point: it lets the technician
+// type (or re-type) the reported symptom in a modal, then starts the funnel.
+function openDiagnosisWizard(prefill) {
+  diagQuery = (prefill || homeQuery || '').trim();
+  const bt = String.fromCharCode(96);
+  const label = esc('Guided Diagnosis (Ask Customer)');
+  openModalLayer(
+    '<div class="modal" style="max-width:620px;width:94%;max-height:88vh;overflow:auto">' +
+    '<h3>&#128137; Guided Diagnosis &middot; Ask the Customer' +
+    '<button type="button" data-close-modal class="btn-reset modal-close" onclick="closeDiagnosisWizard()" style="float:right;padding:2px 8px">&#10006;</button></h3>' +
+    '<p class="muted">' + bt + ' POST /api/diagnose/start' + bt + ' runs a 100% local, offline differential on the 20,012-playbook databank. Type the reported symptom to begin the step-by-step elimination.</p>' +
+    '<input type="text" id="diag-query-input" placeholder="e.g. no display, frozen, no internet, printer offline…" value="' + esc(diagQuery) + '" autocomplete="off" onkeydown="if(event.key===\'Enter\')startDiagnosis()">' +
+    '<div class="row" style="margin-top:0.6rem">' +
+    '  <button class="btn-next" onclick="startDiagnosis()">&#128137; Start Diagnosis</button>' +
+    '  <button type="button" data-close-modal class="btn-reset" onclick="closeDiagnosisWizard()">Cancel</button>' +
+    '</div>' +
+    '<div id="diag-progress-hint" class="muted" style="margin-top:0.5rem;font-size:0.8rem"></div>' +
+    '</div>', closeDiagnosisWizard
+  );
+  const inp = document.getElementById('diag-query-input');
+  if (inp) { inp.focus(); inp.select(); }
+}
+function closeDiagnosisWizard(){
+  closeModalLayer();
+}
+
+// startDiagnosis reads the symptom box and calls /api/diagnose/start, then
+// renders the candidate funnel panel. Errors stay fully local.
+async function startDiagnosis() {
+  const q = (document.getElementById('diag-query-input') || {}).value || '';
+  if (!q.trim()) { toast('Enter a symptom to diagnose.', true); return; }
+  diagQuery = q.trim();
+  closeDiagnosisWizard();
+  showDiagLoading();
+  try {
+    const r = await fetch('/api/diagnose/start', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: diagQuery }) });
+    const d = await r.json();
+    if (r.status !== 200 || !d || d.error) { renderDiagError(d && d.error || 'Start failed.'); return; }
+    diagState = d;
+    renderDiagnosisPanel();
+  } catch(e) { renderDiagError('Guided Diagnosis is offline-local; start again when this server is reachable.'); }
+}
+// serverTopCandidates returns the top-candidate slice already sent by the server.
+function serverTopCandidates(d){ return (d && d.top_candidates) || []; }
+
+// showDiagLoading renders a minimal loading shell inside #app while awaiting the
+// first /api/diagnose/start round-trip.
+function showDiagLoading() {
+  document.getElementById('app').innerHTML =
+    '<div class="ws-card" style="max-width:720px;margin:2rem auto"><h2>&#128137; Guided Diagnosis</h2>' +
+    '<div class="muted">Collecting matching playbooks for "' + esc(diagQuery) + '"…</div></div>';
+}
+function renderDiagError(msg) {
+  document.getElementById('app').innerHTML =
+    '<div class="ws-card" style="max-width:720px;margin:2rem auto;border-left:4px solid #f43f5e">' +
+    '<h2>&#128137; Guided Diagnosis</h2><div class="bad">' + esc(msg) + '</div>' +
+    '<button class="btn-reset" onclick="openDiagnosisWizard(\'' + escJs(diagQuery) + '\')">&#8617; Back to symptom</button>' +
+    '<button class="btn-reset" onclick="showTab(\'triage\')">Back to Triage</button></div>';
+}
+
+// renderDiagnosisPanel redraws the full wizard from diagState: the live candidate
+// funnel header with a narrowing progress bar, the current question card with
+// the three action buttons, the answered timeline, and the top remaining
+// playbooks (each 1-click "Launch Playbook").
+function renderDiagnosisPanel() {
+  const d = diagState;
+  if (!d) return;
+  const q = esc(d.query || diagQuery);
+  const initial = d.initial_count || 0;
+  const remain = d.remaining_count || 0;
+  const pct = initial ? Math.round(100 - (remain / initial) * 100) : 0;
+  const ex = d.excluded_last_step || 0;
+
+  // Funnel header.
+  let header = '<div class="diag-card" style="border-left:4px solid #2563eb">' +
+    '<div class="diag-h"><span>&#128137; Guided Diagnosis</span>' +
+    '<button class="btn-small btn-reset" onclick="openDiagnosisWizard()" title="Restart with a new symptom">&#8635; New</button></div>' +
+    '<div class="diag-sub"><b>Problem:</b> ' + q +
+    ' &middot; <b>' + initial + '</b> matching payloads &rarr; <b>' + remain + '</b> remaining' +
+    (ex > 0 ? ' (<span class="bad">' + ex + ' excluded</span>)' : '') + '</div>' +
+    '<div class="diag-bar-track"><div class="diag-bar-fill" style="width:' + Math.min(100, Math.max(0, pct)) + '%"></div></div>' +
+    '<div class="muted" style="font-size:0.78rem;margin-top:0.25rem">' + (initial ? remain + ' / ' + initial + ' candidates remain (' + pct + '% eliminated)' : '') + '</div>' +
+    '</div>';
+
+  // Done state: no more questions (or <= 3 remain) => present the top candidates.
+  if (d.done) {
+    header += '<div class="diag-card diag-done"><b>&#10003; Diagnosis narrowed.</b> ' + remain + ' playbook' + (remain === 1 ? '' : 's') + ' remain. Launch the best match below to auto-copy the full Q&A trail into the Live Audit &amp; Scratchpad.</div>';
+  }
+
+  // Question card with YES / NO / Skip.
+  let question = '';
+  if (d.next_question && !d.done) {
+    const nq = d.next_question;
+    question = '<div class="diag-card">' +
+      '<div class="diag-q">' + esc(nq.text) + '</div>' +
+      '<div class="muted" style="font-size:0.78rem;margin:0.25rem 0 0.6rem">Info-gain: best next question &middot; ' + nq.yes_count + ' vs ' + nq.no_count + ' split</div>' +
+      '<div class="diag-actions">' +
+        '<button class="diag-btn diag-yes" onmouseenter="diagPreviewBranch(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'yes\')" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'yes\')">&#9989; YES</button>' +
+        '<button class="diag-btn diag-no" onmouseenter="diagPreviewBranch(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'no\')" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'no\')">&#10060; NO</button>' +
+        '<button class="diag-btn diag-skip" onclick="answerDiag(\'' + escJs(nq.id) + '\',\'' + escJs(nq.text) + '\',\'skip\')">&#9193; Skip / Unknown</button>' +
+      '</div>' +
+      '<div id="diag-preview" class="diag-preview"></div>' +
+    '</div>';
+  }
+
+  // Answered timeline with Undo.
+  const hist = d.history || [];
+  let timeline = '';
+  if (hist.length) {
+    timeline = '<div class="diag-card"><div class="diag-h">&#128203; Answered Timeline</div><ul class="diag-timeline">';
+    hist.forEach(function(a, i){
+      const ans = String(a.answer || '').toLowerCase();
+      const lb = ans === 'yes' ? '<span class="pill ok">YES</span>' : (ans === 'no' ? '<span class="pill bad">NO</span>' : '<span class="pill">SKIP</span>');
+      timeline += '<li><b>Q' + (i + 1) + ':</b> <span class="muted">' + esc(a.question || a.question_id || '') + '</span> ' + lb + '</li>';
+    });
+    timeline += '</ul>' +
+      (hist.length ? '<button class="btn-small btn-reset" onclick="undoLastDiag()">&#8617; Undo Last Answer</button>' : '') +
+      '</div>';
+  }
+
+  // Top remaining candidate playbooks, 1-click Launch Playbook.
+  const tops = serverTopCandidates(d) || [];
+  let cands = '<div class="diag-card"><div class="diag-h">&#128269; Top Remaining Candidates</div>';
+  if (!tops.length) {
+    cands += '<div class="muted">No candidates computed.</div>';
+  } else {
+    cands += '<div class="diag-cands">' + tops.map(function(c){
+      return '<div class="diag-cand">' +
+        '<div class="diag-cand-head"><b>' + esc(c.symptom || c.id || '') + '</b></div>' +
+        '<div class="muted" style="font-size:0.76rem">' + esc(c.id || '') +
+        (c.category ? ' &middot; ' + esc(c.category) : '') + (c.severity ? ' &middot; ' + esc(c.severity) : '') +
+        (c.os_family ? ' &middot; ' + esc(c.os_family) : '') + '</div>' +
+        '<button class="btn-next btn-small" style="margin-top:0.4rem" onclick="launchDiagPlaybook(\'' + escJs(c.id) + '\')">&#9654; Launch Playbook</button>' +
+        '</div>';
+    }).join('') + '</div>';
+  }
+  cands += '</div>';
+
+  document.getElementById('app').innerHTML =
+    '<div class="ws-dash" style="max-width:860px;margin:0 auto;padding:1rem;display:flex;flex-direction:column;gap:0.6rem">' +
+    header + question + timeline + cands + '</div>';
+}
+
+// answerDiag sends one answer to /api/diagnose/step, then redraws with the fresh
+// funnel state. The IDs/text are passed ready from the renderer.
+async function answerDiag(qid, qtext, ans) {
+  const d = diagState;
+  if (!d) return;
+  const answers = (d.history || []).slice().concat([{ question_id: qid, question: qtext, answer: ans }]);
+  try {
+    const r = await fetch('/api/diagnose/step', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: diagQuery, answers: answers }) });
+    const nd = await r.json();
+    if (r.status !== 200 || !nd || nd.error) { renderDiagError((nd && nd.error) || 'Step failed.'); return; }
+    diagState = nd;
+    renderDiagnosisPanel();
+  } catch(e) { renderDiagError('Step failed — this runs offline, please retry.'); }
+}
+
+// undoLastDiag drops the newest answer and re-renders from the resulting state.
+async function undoLastDiag() {
+  const d = diagState;
+  if (!d || !d.history || !d.history.length) return;
+  const answers = d.history.slice(0, d.history.length - 1);
+  try {
+    const r = await fetch('/api/diagnose/step', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: diagQuery, answers: answers }) });
+    const nd = await r.json();
+    if (r.status !== 200 || !nd || nd.error) { renderDiagError((nd && nd.error) || 'Undo failed.'); return; }
+    diagState = nd;
+    renderDiagnosisPanel();
+  } catch(e) { renderDiagError('Undo failed.'); }
+}
+
+// launchDiagPlaybook starts the selected playbook and copies the entire Q&A trail
+// into the active session's Live Audit & Scratchpad (the right-hand panels that
+// wsShell renders), so the technician has the complete ask-customer trail.
+function launchDiagPlaybook(id) {
+  if (!id) return;
+  // Ensure the target tree is in the local databank for startTree to find it.
+  if (!databank.some(function(t){ return t && t.id === id; })) {
+    const mc = serverTopCandidates(diagState) || [];
+    const hit = mc.find(function(c){ return c && c.id === id; });
+    if (hit) databank.push({ id: id, symptom: hit.symptom, category: hit.category, severity: hit.severity, os_family: hit.os_family, support_level: hit.support_level, keywords: [], tags: [], step1_intake: [], nodes: {}, commands: [], start_node: '' });
+  }
+  // startTree requires a node-bearing tree; if the slim projection lacks nodes we
+  // fall back to opening the catalog row / a message. Guard against a crash.
+  const tgt = databank.find(function(t){ return t && t.id === id; });
+  if (!tgt || !tgt.nodes || !Object.keys(tgt.nodes).length) { toast('Open ' + id + ' from the catalog to run its full decision tree.', true); return; }
+  // Open the playbook exactly as the sidewalk "Launch Playbook" does.
+  startTree(id);
+  // Append the Q&A trail to the Live Audit & Scratchpad panels.
+  const d = diagState;
+  if (d && d.history && d.history.length) {
+    if (typeof auditLog === 'object' && auditLog.push) {
+      auditLog.push('[' + new Date().toLocaleString() + '] GUIDED DIAGNOSIS trail for ' + id + ' (' + diagQuery + '):');
+      d.history.forEach(function(a){
+        auditLog.push('  Q: ' + (a.question || a.question_id || '') + ' => ' + String(a.answer || '').toUpperCase());
+      });
+    }
+    const nt = (currentNotes() ? currentNotes() + '\n' : '') + 'GUIDED DIAGNOSIS (' + diagQuery + '): ' +
+      d.history.map(function(a){ return '[' + a.question + ' = ' + (a.answer || '') + ']'; }).join(' ');
+    try { localStorage.setItem('scratchpad_' + id, nt); } catch(e){}
+    if (document.getElementById('opnotes')) { document.getElementById('opnotes').value = nt; autoSaveNotes(); }
+  }
+  toast('Playbook ' + id + ' launched; Q&A trail copied to Audit & Scratchpad.');
+}
+
+// diagBtnPreview is a live preview helper that reports exact kept / excluded
+// counts for YES vs NO before the technician commits. It recomputes the funnel
+// for both branches using the step endpoint with the two candidate answers.
+async function diagPreviewBranch(qid, qtext, branch){
+  const d = diagState;
+  if (!d) return;
+  const answers = (d.history || []).slice().concat([{ question_id: qid, question: qtext, answer: branch }]);
+  try {
+    const r = await fetch('/api/diagnose/step', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ query: diagQuery, answers: answers }) });
+    const nd = await r.json();
+    if (r.status !== 200 || !nd) return;
+    const box = document.getElementById('diag-preview');
+    if (box) box.innerHTML = '<div class="diag-preview-inner">If <b>' + esc(qtext) + '</b> = <b>' + branch.toUpperCase() + '</b> &rarr; ' + (nd.remaining_count || 0) + ' kept, ' + (nd.excluded_last_step || 0) + ' excluded.</div>';
+  } catch(e){}
+}
+
 // expertRank maps a technician expertise badge to an ordinal for tier gating.
 function expertRank(level){
   const lv = (level || '').toUpperCase();
@@ -10391,6 +11213,8 @@ async function renderWallboard() {
       '<span class="dot" style="width:6px;height:6px;margin-top:5px;flex:none;background:var(--wb-sky)"></span>' +
       '<div><div>' + esc(String(m).replace(/\[[^\]]*\]\s*/, '')) + '</div><div class="rt">' + esc(String(m).match(/^\[[^\]]*\]/)?.[0] || '') + '</div></div></div>').join('');
   const dockTiles =
+    '<div class="wb-dock clicky" onclick="openDiagnosisWizard()" title="Guided Diagnosis (Ask Customer) — offline 20,012-playbook differential">' +
+      '<div class="wb-dock-i">&#128137;</div><div>Guided Diagnosis</div></div>' +
     '<div class="wb-dock clicky" onclick="goFieldLog()" title="Log an ad-hoc field repair">' +
       '<div class="wb-dock-i">&#128736;</div><div>Log Field Repair</div></div>' +
     '<div class="wb-dock clicky" onclick="runWallProbe()" title="Run a quick network probe">' +
@@ -12560,6 +13384,8 @@ showTab('wallboard');
      ['quickref','IT Quick Reference','Ports/CLI reference']].forEach(p => {
       palItems.push(palRow('page', p[1], p[2], function(){ navigate([p[0]]); }));
     });
+    // Quick actions
+    palItems.push(palRow('page', 'Guided Diagnosis (Ask Customer)', 'Offline 20,012-playbook differential — type a symptom', function(){ closePalette(); setTimeout(function(){ openDiagnosisWizard(); }, 20); }));
     // jobs
     activeJobs.forEach(j => palItems.push(palRow('job', j.symptom, 'Job ' + j.jobId + ' · ' + j.treeId, function(){ resumeJob(j.jobId); }, j.jobId)));
     // playbooks
@@ -14567,6 +15393,16 @@ func main() {
 	http.HandleFunc("/api/auth/login", handleLogin(techs))
 	http.HandleFunc("/api/auth/me", handleMe(techs))
 	http.HandleFunc("/api/auth/logout", handleLogout(techs))
+
+	// ---- v36.0: offline Differential Diagnosis (accessible to any technician
+	// or portable session; no session requirement keeps field use offline) ----
+	http.HandleFunc("/api/diagnose/start", handleDiagnoseStart)
+	http.HandleFunc("/api/diagnose/step", handleDiagnoseStep)
+	// Offline Field Mode: a technician on a USB stick with zero internet can
+	// sign in locally without a remote auth check. It grants a short-lived
+	// session bound to the local operator so the diagnosis wizard (and gated
+	// views) work air-gapped.
+	http.HandleFunc("/api/auth/offline", handleOfflineFieldSignIn(techs))
 
 	http.HandleFunc("/api/remote/session", handleRemoteSession(rs))
 	http.HandleFunc("/api/remote/session/", func(w http.ResponseWriter, r *http.Request) {

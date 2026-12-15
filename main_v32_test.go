@@ -21,7 +21,7 @@ import (
 // the version bump landed, without touching the live DOM or any store state.
 
 func TestVersionV32(t *testing.T) {
-	if APP_VERSION != "v35.0" {
+	if APP_VERSION != "v36.0" {
 		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v35.0")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {

@@ -35,7 +35,7 @@ func writeTempDatabank(t *testing.T, trees []Tree) {
 }
 
 func TestVersionV331(t *testing.T) {
-	if APP_VERSION != "v35.0" {
+	if APP_VERSION != "v36.0" {
 		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v35.0")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {
