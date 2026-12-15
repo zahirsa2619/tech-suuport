@@ -1,6 +1,15 @@
-# Installation & Deployment Guide — ZAHIR IT Support Centre (v33.0)
+# Installation & Deployment Guide — ZAHIR IT Support Centre (v33.2)
 
 A complete guide for deploying the **IT Operations Command Center** on Linux servers, configuring reverse proxies/firewalls, exposing it **online over HTTPS (optional)**, and running the standalone Windows portable executable on field laptops.
+
+> **v33.2 release highlights**
+> * **Screen / Display & Graphics pack expanded to 40 playbooks** — extends the pack from 12 to 40 (`SCREEN-001`…`SCREEN-040`). `SCREEN-013…SCREEN-040` spans LCD panel bleed vs external-GPU isolation, vertical/horizontal colored lines & eDP/LVDS ribbon checks, dead/stuck pixels & OLED/IPS image retention, touchscreen digitizer ghost touches & HID calibration, stuck lid magnetic Hall sensor, Thunderbolt 3/4 & USB4 daisy-chain dropouts, KVM EDID loss on channel switch, Miracast/AirPlay/Chromecast stutter & HDCP failure, projector HDCP blank/aspect lock, ultrawide bandwidth & DSC caps, DP-to-HDMI adapters, monitor OSD lock & auto-scan loops, USB-C PD brownout flicker, and corrupt/custom EDID override recovery.
+> * **OS / platform coverage** — Windows `dwm.exe` memory leaks, hybrid iGPU/dGPU MUX issues, Color Filters/Night Light, post-update black-screen-with-cursor; Apple Silicon external-display DSC and Sidecar/Universal Control; Linux Wayland fractional scaling & XWayland crashes, NVIDIA/Nouveau black screens; VM console black screens, Citrix/Horizon multi-monitor DPI, Teams/Zoom/OBS black shares, Chrome/Edge GPU-process crashes, PCIe lane/speed downgrades, GPU VRAM overheating artifacts.
+> * **Databank regenerated** — exactly **20,000 playbooks / 152 categories** with all 40 screen playbooks present (0 duplicate ids, canonical OS families, unique 6-step CompTIA Tech+ trees); `databank.json` and `databank.json.gz` stay in sync. Everything remains **zero external Go dependencies**.
+
+> **v33.1 release highlights**
+> * **Admin-protected Delete Playbook** — `DELETE /api/databank/{id}`, admin-gated via `requireAdmin` (`X-Admin-PIN` or `X-Admin-Token`), makes a timestamped backup in `./backups/`, writes the updated databank atomically, invalidates the databank cache, and logs a `playbook_deleted` audit event (404 when the id is absent). The Tree Editor (`#/editor`) exposes a confirmation-prompted **Delete Playbook** button for existing playbooks.
+> * **One-click Discard Parked Job (✕)** — the Ctrl+K Command Palette and the Active Jobs drawer add a **✕ Discard** button beside every parked/active `JOB-…` item (`event.stopPropagation()` so it never resumes the job), letting operators drop duplicate or finished jobs from `localStorage` and immediately refreshing the list and badge count.
 
 > **v33.0 release highlights**
 > * **Top-left empty block removed** — the off-canvas left sidebar no longer reserves a fixed empty rail at the top-left on load.

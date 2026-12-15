@@ -220,6 +220,14 @@ func TestDatabankJSONInvariant(t *testing.T) {
 	if len(categories) != 152 {
 		t.Errorf("embedded databank has %d categories, want 152", len(categories))
 	}
+	// The curated Screen/Display/Graphics pack must carry all 40 consecutive
+	// playbooks (SCREEN-001..SCREEN-040), each a structurally valid tree.
+	for i := 1; i <= 40; i++ {
+		id := fmt.Sprintf("SCREEN-%03d", i)
+		if _, ok := ids[id]; !ok {
+			t.Errorf("embedded databank is missing curated screen playbook %s", id)
+		}
+	}
 }
 
 // TestLoadCacheFreshnessRegression pins the cache-freshness fix in load():

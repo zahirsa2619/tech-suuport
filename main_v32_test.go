@@ -14,13 +14,15 @@ import (
 // v33.0 makes the left sidebar hidden by default (the appbar hamburger or the
 // Esc key toggles it open), ships the curated Screen/Display/Graphics
 // troubleshooting pack, and removes the top-left empty block the fixed rail
-// used to reserve while collapsed. These tests assert the required markers
-// exist in the embedded htmlUI and that the version bump landed, without
-// touching the live DOM or any store state.
+// used to reserve while collapsed.
+//
+// v33.1 adds admin-protected Delete Playbook and one-click Discard parked job.
+// These tests assert the required markers exist in the embedded htmlUI and that
+// the version bump landed, without touching the live DOM or any store state.
 
 func TestVersionV32(t *testing.T) {
-	if APP_VERSION != "v33.0" {
-		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v33.0")
+	if APP_VERSION != "v33.2" {
+		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v33.2")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {
 		t.Errorf("htmlUI must keep the APP_VERSION placeholder for serve-time substitution")
@@ -150,5 +152,21 @@ func TestHTMLUIV32Sidebar(t *testing.T) {
 func TestHTMLUIV32CopyrightFooter(t *testing.T) {
 	if !strings.Contains(htmlUI, "TS @by Zahir Shah") {
 		t.Errorf("htmlUI missing hardcoded copyright footer %q", "TS @by Zahir Shah")
+	}
+}
+
+// TestHTMLUIV331EditorDeleteGuard verifies the v33.1 Tree Editor Delete Playbook
+// button and one-click Discard handlers are embedded and wired.
+func TestHTMLUIV331EditorDeleteGuard(t *testing.T) {
+	for _, marker := range []string{
+		"Delete Playbook",
+		"deleteTree",
+		"/api/databank/' + encodeURIComponent(id)",
+		"discardPalJob",
+		"event.stopPropagation()",
+	} {
+		if !strings.Contains(htmlUI, marker) {
+			t.Errorf("htmlUI missing v33.1 delete/discard marker %q", marker)
+		}
 	}
 }

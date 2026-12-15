@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v33.0"
+const APP_VERSION = "v33.2"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -2257,6 +2257,21 @@ func snapshotFromTrees(trees []Tree, modTime time.Time) snapshot {
 	return s
 }
 
+// invalidate clears the cached snapshot so the next request rebuilds it from
+// disk. It is used by writers (POST /api/databank, DELETE /api/databank/{id})
+// that mutate databank.json in place: forcing modTime to the zero value makes
+// load() re-verify freshness against disk (mtime no longer matches) and rebuild.
+func (b *databankRespCache) invalidate() {
+	b.mu.Lock()
+	b.modTime = time.Time{}
+	b.trees = nil
+	b.raw = nil
+	b.gzip = nil
+	b.etag = ""
+	b.total = 0
+	b.mu.Unlock()
+}
+
 // swap atomically stores a fresh snapshot under the write lock. It takes
 // ownership of s and must not be called with a stale snapshot built for an
 // older mtime (build only produces fresh snapshots).
@@ -3087,7 +3102,73 @@ func handleImportDatabank(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to write databank.json: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	databankCache.invalidate()
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleDeleteDatabank removes a single playbook by id (DELETE /api/databank/{id}).
+// It is admin-gated, loads the active databank (databank.json on disk, else the
+// embedded snapshot), removes the matching tree (404 if absent), writes the
+// updated databank back atomically (timestamped backup first), invalidates the
+// response cache, and appends a playbook_deleted audit event.
+func handleDeleteDatabank(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !requireAdmin(w, r) {
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/databank/")
+	if id == "" {
+		http.Error(w, "missing databank id", http.StatusBadRequest)
+		return
+	}
+
+	dbMu.Lock()
+	defer dbMu.Unlock()
+
+	trees, err := loadDatabank()
+	if err != nil {
+		http.Error(w, "failed to load databank: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	idx := -1
+	for i, t := range trees {
+		if t.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		writeJSON(w, http.StatusNotFound, map[string]interface{}{"ok": false, "error": "playbook not found: " + id})
+		return
+	}
+
+	removed := trees[idx]
+	trees = append(trees[:idx], trees[idx+1:]...)
+
+	data, err := json.MarshalIndent(trees, "", "  ")
+	if err != nil {
+		http.Error(w, "marshal error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	backUpFile(databankFile)
+	if err := atomicWrite(databankFile, data); err != nil {
+		http.Error(w, "failed to write databank.json: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	databankCache.invalidate()
+
+	actor := techIDFromRequest(r)
+	if actor == "" {
+		actor = "system"
+	}
+	audit.add(auditEntry{Action: "playbook_deleted", Actor: actor, Target: id, Detail: removed.Symptom})
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "removed": id, "count": len(trees)})
 }
 
 func handleGetTickets(store *ticketStore) http.HandlerFunc {
@@ -10334,6 +10415,7 @@ function renderTreeEditor(t) {
     '<div id="editorActions" class="card">' +
     '<button class="btn-next" onclick="saveTree()">Validate & Save to databank.json</button> ' +
     '<button class="btn-reset" onclick="renderEditorList()">Cancel</button>' +
+    (editorState.isNew ? '' : ' <button class="btn-reset btn-danger" type="button" onclick="deleteTree(\'' + escJs(t.id) + '\')">Delete Playbook</button>') +
     '</div>';
   renderNodesArea(t);
 }
@@ -10496,6 +10578,22 @@ async function saveTree() {
   }
   databank = resp.trees || target;
   toast('Saved ' + t.id + ' (' + resp.count + ' trees). Validation passed.');
+  editorState = null;
+  renderEditorList();
+}
+
+async function deleteTree(id) {
+  if (!confirm('Delete playbook ' + id + ' from databank.json?\nThis creates a backup and cannot be undone.')) return;
+  const headers = { 'Content-Type': 'application/json', 'X-Admin-PIN': adminPINValue || '' };
+  if (adminToken) headers['X-Admin-Token'] = adminToken;
+  const res = await fetch('/api/databank/' + encodeURIComponent(id), { method: 'DELETE', headers: headers });
+  const resp = await res.json().catch(function(){ return {}; });
+  if (!res.ok) {
+    toast('Delete failed: ' + (resp.error || res.status), true);
+    return;
+  }
+  databank = databank.filter(function(x){ return x.id !== id; });
+  toast('Playbook ' + id + ' deleted.');
   editorState = null;
   renderEditorList();
 }
@@ -11535,8 +11633,8 @@ showTab('wallboard');
   const palInput = document.getElementById('palette-input');
   const palRes = document.getElementById('palette-results');
   let palIndex = 0; let palItems = [];
-  function palRow(kind, label, sub, action){
-    return { kind:kind, label:label, sub:sub||'', action:action };
+  function palRow(kind, label, sub, action, jobId){
+    return { kind:kind, label:label, sub:sub||'', action:action, jobId:jobId||'' };
   }
   window.openPalette = function(num){
     clearOverlays();
@@ -11554,7 +11652,7 @@ showTab('wallboard');
       palItems.push(palRow('page', p[1], p[2], function(){ navigate([p[0]]); }));
     });
     // jobs
-    activeJobs.forEach(j => palItems.push(palRow('job', j.symptom, 'Job ' + j.jobId + ' · ' + j.treeId, function(){ resumeJob(j.jobId); })));
+    activeJobs.forEach(j => palItems.push(palRow('job', j.symptom, 'Job ' + j.jobId + ' · ' + j.treeId, function(){ resumeJob(j.jobId); }, j.jobId)));
     // playbooks
     if (typeof databank !== 'undefined') {
       databank.slice(0, 40).forEach(t => palItems.push(palRow('tree', t.symptom, t.id + ' · ' + (t.category||''), function(){ startTree(t.id); })));
@@ -11569,9 +11667,12 @@ showTab('wallboard');
       const ic = it.kind==='page' ? '<path d="M3 12l9-8 9 8"/><path d="M5 10v10h14V10"/>'
         : it.kind==='job' ? '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 4v16M3 9h6"/>'
         : '<path d="M4 19V4l5 3 5-3v15"/><circle cx="4" cy="19" r="1"/><circle cx="14" cy="4" r="1"/>';
+      const disc = it.kind==='job'
+        ? '<span class="pal-disc" onclick="event.stopPropagation();discardPalJob(\''+escJs(it.jobId)+'\')" title="Discard job">✕</span>'
+        : '';
       return '<div class="pi'+(i===palIndex?' sel':'')+'" onclick="palPick('+i+')">' +
              '<svg class="icon" viewBox="0 0 24 24">'+ic+'</svg><span>'+esc(it.label)+'</span>' +
-             '<span class="hint">'+esc(it.sub)+'</span></div>';
+             '<span class="hint">'+esc(it.sub)+'</span>' + disc + '</div>';
     }).join('');
   }
   window.palPick = function(i){
@@ -11611,7 +11712,9 @@ showTab('wallboard');
       const st = j.stepNum || 1;
       let mint = 1;
       try { if (j.startedAt) mint = Math.max(1, Math.round((Date.now() - new Date(j.startedAt).getTime())/60000)); } catch(e){}
-      return '<div class="job"><div class="t">'+esc(j.symptom)+'</div>'+
+      return '<div class="job">'+
+        '<button type="button" class="job-x" style="float:right;background:none;border:none;color:#94a3b8;font-size:1.1rem;cursor:pointer" title="Discard job" onclick="event.stopPropagation();discardJob(\''+esc(j.jobId)+'\')">✕</button>'+
+        '<div class="t">'+esc(j.symptom)+'</div>'+
         '<div class="m">'+esc(j.treeId)+' · '+esc(j.operator||'anon')+' · step '+st+' · '+mint+'m ago</div>'+
         '<div class="btns">'+
         '<button class="jbtn" onclick="resumeJob(\''+esc(j.jobId)+'\')">Resume</button>'+
@@ -11637,6 +11740,11 @@ showTab('wallboard');
   window.discardJob = function(id){
     activeJobs = activeJobs.filter(x => x.jobId !== id);
     saveJobs(); _renderJobsList();
+    if (toast) toast('Job discarded.');
+  };
+  window.discardPalJob = function(id){
+    activeJobs = activeJobs.filter(x => x.jobId !== id);
+    saveJobs(); _renderJobsList(); buildPaletteItems(); renderPalette();
     if (toast) toast('Job discarded.');
   };
   window.finalizeJob = function(id, treeId){
@@ -13390,6 +13498,7 @@ func main() {
 		}
 	})
 	http.HandleFunc("/api/databank/import", handleImportDatabank)
+	http.HandleFunc("/api/databank/", handleDeleteDatabank)
 
 	http.HandleFunc("/api/qr", handleQR)
 	http.HandleFunc("/api/domains", handleDomains)
