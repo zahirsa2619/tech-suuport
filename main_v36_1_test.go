@@ -19,8 +19,8 @@ import (
 // with clear Yes/No outcome labels, and the version moves to v36.1.
 
 func TestV361Version(t *testing.T) {
-	if APP_VERSION != "v36.1" {
-		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v36.1")
+	if APP_VERSION != "v36.2" {
+		t.Fatalf("APP_VERSION = %q, want %q", APP_VERSION, "v36.2")
 	}
 	if !strings.Contains(htmlUI, "APP_VERSION") {
 		t.Errorf("htmlUI must keep the APP_VERSION placeholder for serve-time substitution")

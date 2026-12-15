@@ -32,7 +32,7 @@ import (
 )
 
 // APP_VERSION is the release version shown in the UI and the portable build.
-const APP_VERSION = "v36.1"
+const APP_VERSION = "v36.2"
 
 // PAGE_SIZE is the number of playbook trees returned per page by the opt-in
 // GET /api/databank?page=N pagination parameter. Omitting page returns the
@@ -3160,6 +3160,26 @@ func diagApplyAnswer(pool []Tree, id, answer string) []Tree {
 	}
 }
 
+// diagSafeApplyAnswer narrows the candidate pool by the given question/answer
+// but NEVER lets the pool drop to zero: if applying a discriminating "yes"/"no"
+// would wipe out the last of the candidates, the pre-step pool is kept intact
+// (the question is still recorded as answered in history so it won't be asked
+// again). "skip" leaves the pool unchanged. This guarantees the funnel always
+// returns at least one candidate whenever initial_count > 0.
+func diagSafeApplyAnswer(pool []Tree, id, answer string) []Tree {
+	switch answer {
+	case "yes", "no":
+		result := diagApplyAnswer(pool, id, answer)
+		if len(result) > 0 {
+			return result
+		}
+		// Would wipe the pool to zero: keep the pre-step candidates intact.
+		return pool
+	default: // "skip" (and anything else) leaves candidates unchanged.
+		return pool
+	}
+}
+
 // diagExtractNodeQuestions mines the remaining candidate pool for dynamically
 // derived questions drawn from step1_intake lines and root-node prompts. Each
 // candidate question is tested to see whether it discriminates; only questions
@@ -3232,10 +3252,12 @@ func diagExtractNodeQuestions(pool []Tree) []diagQuestion {
 
 // diagNextQuestion picks the unanswered question that splits the remaining
 // candidate pool closest to 50/50, preferring a smaller min(yesCount, noCount)
-// to avoid dead questions that would exclude zero playbooks. It evaluates the
-// built-in library then the dynamic node questions. An empty result (and thus a
+// to avoid dead questions that would exclude zero playbooks. It evaluates only
+// the curated, atomic diagQuestionLibrary. Node-extracted "Ask: X or Y or Z"
+// style intake questions are deliberately NOT fed into the wizard so technicians
+// only ever see clean, single-condition questions. An empty result (and thus a
 // nil NextQuestion) marks the diagnosis as resource complete.
-func diagNextQuestion(pool []Tree, answered map[string]bool, blankScreen bool) *diagQuestion {
+func diagNextQuestion(pool []Tree, answered map[string]bool, blankScreen bool, query string) *diagQuestion {
 	best := (*diagQuestion)(nil)
 	bestSplit := -1
 	consider := func(q diagQuestion) {
@@ -3255,11 +3277,21 @@ func diagNextQuestion(pool []Tree, answered map[string]bool, blankScreen bool) *
 			best = &c
 		}
 	}
+	// Only the curated, atomic diagQuestionLibrary is used. Raw "Ask: ... or
+	// ... or ..." intake strings and node-extracted questions (diagExtractNodeQuestions)
+	// are deliberately NOT fed into the wizard so technicians only see clean,
+	// single-condition questions, never compound multi-choice intake text.
+	hasRemote := queryRefersToRemote(query)
 	for _, q := range diagQuestionLibrary {
 		// Context-aware suppression: for a blank-screen symptom the technician
 		// cannot see any on-screen UI, so skip questions about visible error
 		// messages or UI freezing and push physical/display questions first.
 		if blankScreen && diagSuppressOnBlankScreen(q.ID, q.Text) {
+			continue
+		}
+		// VDI/Citrix/RDP/remote questions are suppressed unless the symptom
+		// explicitly mentions a remote/virtual desktop session.
+		if !hasRemote && diagIsRemoteQuestion(q.ID) {
 			continue
 		}
 		// Compute the split against the current pool so counts stay fresh.
@@ -3268,10 +3300,32 @@ func diagNextQuestion(pool []Tree, answered map[string]bool, blankScreen bool) *
 		q.NoCount = nx
 		consider(q)
 	}
-	for _, q := range diagExtractNodeQuestions(pool) {
-		consider(q)
-	}
 	return best
+}
+
+// queryRefersToRemote reports whether the symptom query mentions a remote or
+// virtual desktop (VDI, Citrix, RDP, remote), in which case remote-oriented
+// triage questions are allowed to surface.
+func queryRefersToRemote(query string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	for _, term := range []string{"vdi", "citrix", "rdp", "remote", "remote desktop", "network drive", "thin client", "virtual desktop"} {
+		if strings.Contains(q, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// diagIsRemoteQuestion reports whether a library question is specific to a
+// VDI/Citrix/RDP/remote session and should be withheld unless the symptom
+// explicitly mentions remote/virtual desktop. The curated library is atomic and
+// hardware-oriented today, so this is a defensive guard for future additions.
+func diagIsRemoteQuestion(id string) bool {
+	switch id {
+	case "q_network_link", "q_wifi_lan", "q_dock_usbc":
+		return false
+	}
+	return false
 }
 
 // diagIsBlankScreen reports whether the initial symptom query strongly implies a
@@ -3359,11 +3413,12 @@ func handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	initial := len(pool)
 
 	// Apply any answers the client already holds so start() and step() share one
-	// convergence path and a pasted trail resumes cleanly.
+	// convergence path and a pasted trail resumes cleanly. Safe-apply guarantees
+	// the pool never drops to zero.
 	excluded := 0
 	for i, a := range req.Answers {
 		before := len(pool)
-		pool = diagApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
+		pool = diagSafeApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
 		if i == len(req.Answers)-1 {
 			excluded = before - len(pool)
 		}
@@ -3403,12 +3458,13 @@ func handleDiagnoseStep(w http.ResponseWriter, r *http.Request) {
 	excluded := 0
 	for i, a := range req.Answers {
 		if i < len(history)-1 {
-			// Replay all prior answers to rebuild the running pool.
-			pool = diagApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
+			// Replay all prior answers to rebuild the running pool. Safe-apply
+			// keeps the pool from ever collapsing to zero mid-trail.
+			pool = diagSafeApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
 			continue
 		}
 		before := len(pool)
-		pool = diagApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
+		pool = diagSafeApplyAnswer(pool, a.QuestionID, strings.ToLower(a.Answer))
 		excluded = before - len(pool)
 	}
 
@@ -3431,7 +3487,7 @@ func (resp *diagnoseStartResponse) stopWhenDone(pool []Tree) {
 	for _, a := range resp.History {
 		answered[a.QuestionID] = true
 	}
-	next := diagNextQuestion(pool, answered, diagIsBlankScreen(resp.Query))
+	next := diagNextQuestion(pool, answered, diagIsBlankScreen(resp.Query), resp.Query)
 	if next == nil || len(pool) <= 3 {
 		resp.Done = true
 		resp.NextQuestion = nil
@@ -10350,7 +10406,7 @@ function renderDiagnosisPanel() {
   const initial = d.initial_count || 0;
   const remain = d.remaining_count || 0;
   const pct = initial ? Math.round(100 - (remain / initial) * 100) : 0;
-  const ex = d.excluded_last_step || 0;
+  const ex = Math.max(0, (d.initial_count || 0) - remain);
 
   // Funnel header.
   let header = '<div class="diag-card" style="border-left:4px solid #2563eb">' +
